@@ -29,6 +29,9 @@ public:
     const juce::String getProgramName(int) override { return {}; }
     void changeProgramName(int, const juce::String &) override {}
 
+    // Placeholders: no parameters or loaded .mr path exist yet to persist.
+    // A later task implements both together once there is state to save;
+    // keep them symmetric so save/restore never drifts out of sync.
     void getStateInformation(juce::MemoryBlock &) override;
     void setStateInformation(const void *, int) override;
 

@@ -40,6 +40,8 @@ juce::AudioProcessorEditor *EngineSimAudioProcessor::createEditor() {
     return new juce::GenericAudioProcessorEditor(*this);
 }
 
+// Nothing to serialize yet: no parameters, no loaded .mr path. A later task
+// implements both together once there is state to save; keep them symmetric.
 void EngineSimAudioProcessor::getStateInformation(juce::MemoryBlock &) {
 }
 

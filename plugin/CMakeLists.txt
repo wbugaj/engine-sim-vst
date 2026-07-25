@@ -1,5 +1,18 @@
 include(FetchContent)
 
+# The plugin's patch mechanism is .mr script compilation, so the script
+# interpreter is not optional here. That target only exists when
+# PIRANHA_ENABLED is ON, and a plugin built without it could never load an
+# engine -- so fail at configure time with an actionable message rather than
+# either a confusing "target not found" error or a plugin that builds and
+# then cannot do anything.
+if (NOT PIRANHA_ENABLED)
+    message(FATAL_ERROR
+        "BUILD_PLUGIN=ON requires PIRANHA_ENABLED=ON: the plugin loads .mr "
+        "engine scripts through engine-sim-script-interpreter. Re-run cmake "
+        "with -DPIRANHA_ENABLED=ON.")
+endif ()
+
 # JUCE is fetched rather than vendored: it is ~500 MB of submodule that only
 # this optional target needs. Override FETCHCONTENT_BASE_DIR to share one clone
 # between build directories, or set JUCE_DIR to use a local install offline.
@@ -28,6 +41,9 @@ juce_add_plugin(EngineSimVST
     NEEDS_MIDI_OUTPUT         FALSE
     IS_MIDI_EFFECT            FALSE
     EDITOR_WANTS_KEYBOARD_FOCUS FALSE
+    # Installs the built bundle into ~/Library/Audio/Plug-Ins/ (outside the
+    # repo) after every build, so a local DAW picks it up without a manual
+    # copy step.
     COPY_PLUGIN_AFTER_BUILD   TRUE)
 
 target_sources(EngineSimVST PRIVATE
