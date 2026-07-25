@@ -3,7 +3,13 @@
 EngineSimAudioProcessor::EngineSimAudioProcessor()
     : AudioProcessor(BusesProperties()
         .withOutput("Output", juce::AudioChannelSet::stereo(), true))
+    , apvts(*this, nullptr, "state", params::createLayout())
 {
+    m_glide         = apvts.getRawParameterValue(params::glide);
+    m_revLimit      = apvts.getRawParameterValue(params::revLimit);
+    m_velocityDepth = apvts.getRawParameterValue(params::velocityDepth);
+    m_bendRange     = apvts.getRawParameterValue(params::bendRange);
+    m_outputGain    = apvts.getRawParameterValue(params::outputGain);
 }
 
 EngineSimAudioProcessor::~EngineSimAudioProcessor() = default;

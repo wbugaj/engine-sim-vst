@@ -2,6 +2,8 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
+#include "Parameters.h"
+
 class EngineSimAudioProcessor : public juce::AudioProcessor {
 public:
     EngineSimAudioProcessor();
@@ -35,7 +37,17 @@ public:
     void getStateInformation(juce::MemoryBlock &) override;
     void setStateInformation(const void *, int) override;
 
+    juce::AudioProcessorValueTreeState apvts;
+
 private:
+    // Cached in the constructor: getRawParameterValue does a string lookup, which
+    // must not happen per block.
+    std::atomic<float> *m_glide = nullptr;
+    std::atomic<float> *m_revLimit = nullptr;
+    std::atomic<float> *m_velocityDepth = nullptr;
+    std::atomic<float> *m_bendRange = nullptr;
+    std::atomic<float> *m_outputGain = nullptr;
+
     double m_hostSampleRate = 44100.0;
     int m_maxBlockSize = 512;
 
