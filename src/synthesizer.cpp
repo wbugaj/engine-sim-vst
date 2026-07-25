@@ -254,6 +254,43 @@ void Synthesizer::renderAudio() {
     m_cv0.notify_one();
 }
 
+int Synthesizer::renderAudioSync(int maxSamples, float *out) {
+    if (m_inputChannelCount == 0 || m_inputChannels == nullptr) return 0;
+
+    // transferBuffer holds m_inputBufferSize floats; never read past it.
+    const int capacity = std::min(maxSamples, m_inputBufferSize);
+    const int available = (int)m_inputChannels[0].data.size();
+    const int n = std::min(capacity, available);
+    if (n <= 0) return 0;
+
+    for (int i = 0; i < m_inputChannelCount; ++i) {
+        m_inputChannels[i].data.read(n, m_inputChannels[i].transferBuffer);
+    }
+
+    // Same handshake the threaded path uses: mark the samples consumed and let
+    // the next endInputBlock() (via Simulator::endFrame()) remove them. Doing
+    // the removal here instead would double-consume.
+    m_inputSamplesRead = n;
+    m_processed = true;
+
+    for (int i = 0; i < m_inputChannelCount; ++i) {
+        m_filters[i].airNoiseLowPass.setCutoffFrequency(
+            static_cast<float>(m_audioParameters.airNoiseFrequencyCutoff),
+            m_audioSampleRate);
+        m_filters[i].jitterFilter.setJitterScale(
+            m_audioParameters.inputSampleNoise);
+    }
+
+    // Deliberately bypasses m_audioBuffer: the threaded path caps it at 2000
+    // samples, which would silently truncate larger host blocks.
+    const float normalize = 1.0f / Int16Scale;
+    for (int i = 0; i < n; ++i) {
+        out[i] = renderAudioFloat(i) * normalize;
+    }
+
+    return n;
+}
+
 double Synthesizer::getLatency() const {
     return (double)m_latency / m_audioSampleRate;
 }

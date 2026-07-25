@@ -1,0 +1,126 @@
+#include <gtest/gtest.h>
+
+#include "../include/synthesizer.h"
+#include "../tools/headless/synth_tap.h"
+
+#include <cmath>
+#include <vector>
+
+namespace {
+    // Feeds the synthesizer's input ring buffer directly, standing in for the
+    // physics steps that normally call writeInput().
+    void pushInput(Synthesizer *synth, int samples) {
+        for (int i = 0; i < samples; ++i) {
+            const double v = 500.0 * std::sin(i * 0.03);
+            synth->writeInput(&v);
+        }
+    }
+
+    Synthesizer::Parameters tapParameters() {
+        Synthesizer::Parameters p;
+        p.inputChannelCount = 1;
+        p.inputBufferSize = 8192;
+        p.audioBufferSize = 8192;
+        p.inputSampleRate = 10000.0f;
+        p.audioSampleRate = 44100.0f;
+        p.initialAudioParameters.airNoise = 0.0f;
+        p.initialAudioParameters.inputSampleNoise = 0.0f;
+        return p;
+    }
+}
+
+TEST(SynthTapTests, RenderSyncTakesNoLockAndReturnsWhatItRendered) {
+    Synthesizer synth;
+    synth.initialize(tapParameters());
+    const int16_t identity[1] = { 32767 };
+    synth.initializeImpulseResponse(identity, 1, 1.0f, 0);
+
+    // With no input available, a non-blocking render must return 0 rather than
+    // wait -- this is the whole difference from renderAudio().
+    std::vector<float> out(512, -99.0f);
+    EXPECT_EQ(synth.renderAudioSync(512, out.data()), 0);
+
+    pushInput(&synth, 200);
+    const int n = synth.renderAudioSync(512, out.data());
+    EXPECT_GT(n, 0);
+    EXPECT_LE(n, 512);
+    for (int i = 0; i < n; ++i) {
+        EXPECT_TRUE(std::isfinite(out[i]));
+        // renderAudioSync normalizes; renderAudioFloat does not.
+        EXPECT_LT(std::abs(out[i]), 4.0f) << "at sample " << i;
+    }
+
+    synth.destroy();
+}
+
+TEST(SynthTapTests, DrainAlwaysDeliversExactlyTheRequestedCount) {
+    Synthesizer synth;
+    synth.initialize(tapParameters());
+    const int16_t identity[1] = { 32767 };
+    synth.initializeImpulseResponse(identity, 1, 1.0f, 0);
+
+    headless::SynthTap tap;
+    tap.initialize(&synth, 512);
+
+    // Ask for an awkward block size repeatedly. The per-frame yield does not
+    // divide evenly into it, so a naive implementation returns short blocks.
+    const int blockSize = 373;
+    std::vector<float> out((size_t)blockSize);
+
+    for (int frame = 0; frame < 40; ++frame) {
+        pushInput(&synth, 90);          // ~397 audio samples at 44100/10000
+        synth.endInputBlock();
+        tap.render(blockSize);
+        const int got = tap.drain(out.data(), blockSize);
+
+        ASSERT_EQ(got, blockSize) << "short block at frame " << frame;
+        for (int i = 0; i < blockSize; ++i) {
+            ASSERT_TRUE(std::isfinite(out[i]))
+                << "non-finite at frame " << frame << " sample " << i;
+        }
+    }
+
+    synth.destroy();
+}
+
+TEST(SynthTapTests, DrainPadsWithSilenceWhenStarved) {
+    Synthesizer synth;
+    synth.initialize(tapParameters());
+    const int16_t identity[1] = { 32767 };
+    synth.initializeImpulseResponse(identity, 1, 1.0f, 0);
+
+    headless::SynthTap tap;
+    tap.initialize(&synth, 512);
+
+    // No input at all: the audio thread still needs a full block, and silence
+    // is the only correct answer. Returning short would leave stale samples in
+    // the host's buffer.
+    std::vector<float> out(256, -99.0f);
+    tap.render(256);
+    EXPECT_EQ(tap.drain(out.data(), 256), 256);
+    for (int i = 0; i < 256; ++i) {
+        EXPECT_FLOAT_EQ(out[i], 0.0f) << "at sample " << i;
+    }
+
+    synth.destroy();
+}
+
+TEST(SynthTapTests, ResetClearsBufferedAudio) {
+    Synthesizer synth;
+    synth.initialize(tapParameters());
+    const int16_t identity[1] = { 32767 };
+    synth.initializeImpulseResponse(identity, 1, 1.0f, 0);
+
+    headless::SynthTap tap;
+    tap.initialize(&synth, 512);
+
+    pushInput(&synth, 400);
+    synth.endInputBlock();
+    tap.render(64);
+    EXPECT_GT(tap.available(), 0);
+
+    tap.reset();
+    EXPECT_EQ(tap.available(), 0);
+
+    synth.destroy();
+}

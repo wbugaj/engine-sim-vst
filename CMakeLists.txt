@@ -158,9 +158,11 @@ target_include_directories(engine-sim
 add_library(engine-sim-headless STATIC
     tools/headless/wav_io.cpp
     tools/headless/rev_controller.cpp
+    tools/headless/synth_tap.cpp
 
     tools/headless/wav_io.h
     tools/headless/rev_controller.h
+    tools/headless/synth_tap.h
 )
 
 if (PIRANHA_ENABLED)
@@ -350,6 +352,7 @@ add_executable(engine-sim-test
     test/rev_controller_tests.cpp
     test/convolution_filter_tests.cpp
     test/synthesizer_float_tests.cpp
+    test/synth_tap_tests.cpp
 )
 
 target_link_libraries(engine-sim-test
