@@ -32,12 +32,21 @@ public:
     int available() const { return m_count; }
     void reset();
 
+    // Total samples drain() has had to pad with silence because the FIFO ran
+    // dry, since initialize() or the last reset(). Diagnostic only: a
+    // too-aggressive latency target (see Simulator::setTargetSynthesizerLatency)
+    // shows up here as a nonzero, growing count instead of going unnoticed --
+    // drain()'s silence padding is otherwise indistinguishable from real
+    // audio.
+    int starvedSamples() const { return m_starvedSamples; }
+
 private:
     Synthesizer *m_synth = nullptr;
     std::vector<float> m_fifo;      // ring buffer
     std::vector<float> m_scratch;   // renderAudioSync destination
     int m_read = 0;
     int m_count = 0;
+    int m_starvedSamples = 0;
 };
 
 } /* namespace headless */

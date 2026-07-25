@@ -3,6 +3,7 @@
 #include "../../include/units.h"
 #include "../../tools/headless/wav_io.h"
 
+#include <algorithm>
 #include <vector>
 
 EngineVoice::EngineVoice() = default;
@@ -98,6 +99,13 @@ bool EngineVoice::load(
 
     m_baseSimulationFrequency = (int)m_engine->getSimulationFrequency();
     m_simulator->setSimulationFrequency(m_baseSimulationFrequency);
+
+    // The 0.1 s default is a desktop-app value tuned for ~16 ms render frames.
+    // Here SynthTap's FIFO absorbs the servo's +-10% jitter, so the input ring
+    // only needs a couple of blocks of slack -- otherwise the servo parks ~100 ms
+    // of audio in the ring and every note is late by that much.
+    m_simulator->setTargetSynthesizerLatency(
+        std::max(512.0, 2.0 * maxBlockSize) / sampleRate);
 
     Synthesizer::AudioParameters audioParams =
         m_simulator->synthesizer().getAudioParameters();

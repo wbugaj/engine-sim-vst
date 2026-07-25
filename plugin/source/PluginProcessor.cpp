@@ -85,6 +85,11 @@ void EngineSimAudioProcessor::prepareToPlay(
     m_maxBlockSize = maximumExpectedSamplesPerBlock;
     m_monoScratch.assign((size_t)juce::jmax(1, maximumExpectedSamplesPerBlock), 0.0f);
 
+    // Recomputed on every call (cheap, sample-rate-only) so the fade always
+    // takes NoteGateFadeSeconds of wall-clock time regardless of block size.
+    m_noteGateStep =
+        (float)(1.0 / juce::jmax(1.0, NoteGateFadeSeconds * sampleRate));
+
     if (!needsRebuild) return;
 
     m_voice.reset();
@@ -92,6 +97,7 @@ void EngineSimAudioProcessor::prepareToPlay(
     m_appliedSimFrequency = 0;
     m_highLoadStreak = 0;
     m_lowLoadStreak = 0;
+    m_noteGate = 0.0f;
 
     const juce::File script = currentScript();
     if (script.existsAsFile()) loadScript(script);
@@ -148,6 +154,24 @@ void EngineSimAudioProcessor::renderSubBlock(float *out, int numSamples) {
 
     voice->tap().render(numSamples);
     voice->tap().drain(out, numSamples);
+
+    // Gate on note-held state: the design calls for silence whenever no note
+    // is held, but the engine (and its AGC leveler) keeps running regardless
+    // -- alwaysRunning is what makes the first note instant, so it stays on.
+    // A hard mute against that leveled idle signal would click, hence the
+    // linear ramp instead of an instantaneous cut.
+    const float target =
+        voice->controller().state() == headless::RevController::State::Playing
+        ? 1.0f : 0.0f;
+    for (int i = 0; i < numSamples; ++i) {
+        if (m_noteGate < target) {
+            m_noteGate = juce::jmin(target, m_noteGate + m_noteGateStep);
+        }
+        else if (m_noteGate > target) {
+            m_noteGate = juce::jmax(target, m_noteGate - m_noteGateStep);
+        }
+        out[i] *= m_noteGate;
+    }
 }
 
 void EngineSimAudioProcessor::updateQualityScale(

@@ -50,6 +50,11 @@ public:
 
     State state() const { return m_state; }
 
+    // Capacity currently reserved for held notes. Exposed only so a test can
+    // pin initialize()'s upfront reserve() without depending on
+    // implementation-specific reallocation behavior.
+    size_t heldNoteCapacity() const { return m_heldNotes.capacity(); }
+
     // Commanded RPM for the held note, including pitch bend and the rev-limit
     // clamp. Not slew-limited -- see glidedRpm().
     double targetRpm() const;

@@ -57,12 +57,14 @@ void RevController::initialize(const Config &config) {
     // heap-allocate. clear() alone leaves capacity at 0. The plugin calls
     // noteOn() directly from processBlock on the audio thread, so this
     // matters there even though the offline CLI (the original caller) never
-    // cared. 8 is comfortably above any realistic simultaneous-held-note
-    // count for a single MIDI performer (two hands' worth of held notes plus
-    // sustain/legato overlap), so a reallocation should never actually be
-    // needed in practice; it is cheap insurance, not a hard limit -- the
-    // vector still grows past 8 if it has to, just not silently for granted.
-    m_heldNotes.reserve(8);
+    // cared. 8 was the original figure but a ten-finger chord (a real MIDI
+    // controller input, not a hypothetical) exceeds it and reallocates on the
+    // audio thread -- reinstating exactly the bug this reserve() exists to
+    // prevent. 32 covers a ten-finger chord plus sustain/legato overlap with
+    // margin to spare; it is cheap insurance, not a hard limit -- the vector
+    // still grows past 32 if it somehow has to, just not silently for
+    // granted.
+    m_heldNotes.reserve(32);
 
     m_crankTimer = 0.0;
     m_glidedRpm = config.idleRpm;

@@ -17,6 +17,7 @@ void SynthTap::initialize(Synthesizer *synth, int maxBlockSize) {
     m_scratch.assign((size_t)capacity, 0.0f);
     m_read = 0;
     m_count = 0;
+    m_starvedSamples = 0;
 }
 
 void SynthTap::render(int samples) {
@@ -69,6 +70,7 @@ int SynthTap::drain(float *out, int samples) {
     if (fromFifo < samples) {
         std::memset(out + fromFifo, 0,
                     sizeof(float) * (size_t)(samples - fromFifo));
+        m_starvedSamples += (samples - fromFifo);
     }
 
     return samples;
@@ -78,6 +80,7 @@ void SynthTap::reset() {
     std::fill(m_fifo.begin(), m_fifo.end(), 0.0f);
     m_read = 0;
     m_count = 0;
+    m_starvedSamples = 0;
 }
 
 } /* namespace headless */

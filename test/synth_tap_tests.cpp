@@ -96,11 +96,18 @@ TEST(SynthTapTests, DrainPadsWithSilenceWhenStarved) {
     // is the only correct answer. Returning short would leave stale samples in
     // the host's buffer.
     std::vector<float> out(256, -99.0f);
+    EXPECT_EQ(tap.starvedSamples(), 0) << "no drain() has run yet";
     tap.render(256);
     EXPECT_EQ(tap.drain(out.data(), 256), 256);
     for (int i = 0; i < 256; ++i) {
         EXPECT_FLOAT_EQ(out[i], 0.0f) << "at sample " << i;
     }
+
+    // The counter is what makes a too-aggressive latency target (see the
+    // final fix wave: Simulator::setTargetSynthesizerLatency) observable --
+    // drain()'s silence padding is otherwise indistinguishable from real
+    // silent audio, so without this the starvation above would go unnoticed.
+    EXPECT_EQ(tap.starvedSamples(), 256);
 
     synth.destroy();
 }
@@ -119,8 +126,17 @@ TEST(SynthTapTests, ResetClearsBufferedAudio) {
     tap.render(64);
     EXPECT_GT(tap.available(), 0);
 
+    // Starve the tap so there is a nonzero counter for reset() to clear.
+    // Asking for more than is buffered guarantees a shortfall regardless of
+    // exactly how much render(64) above happened to pull in.
+    const int drainRequest = tap.available() + 100;
+    std::vector<float> out((size_t)drainRequest, 0.0f);
+    tap.drain(out.data(), drainRequest);
+    ASSERT_GT(tap.starvedSamples(), 0);
+
     tap.reset();
     EXPECT_EQ(tap.available(), 0);
+    EXPECT_EQ(tap.starvedSamples(), 0);
 
     synth.destroy();
 }

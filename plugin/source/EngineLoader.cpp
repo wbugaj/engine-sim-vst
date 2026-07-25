@@ -75,7 +75,15 @@ void EngineLoader::start(
     delete m_ready.exchange(nullptr);
 
     m_loading.store(true);
-    startThread();
+
+    // Low, not the JUCE default: crankToIdle() runs ~1.5 s of saturated-core
+    // physics (180 frames at ~2x realtime), concurrently with processBlock()
+    // running physics for the still-playing voice on the audio thread. A
+    // normal-priority loader thread competes with the audio thread for a
+    // core, undermining the "previous voice keeps playing" guarantee this
+    // whole hand-off exists to provide, especially on a busy session or a
+    // low-core machine.
+    startThread(juce::Thread::Priority::low);
 }
 
 std::unique_ptr<EngineVoice> EngineLoader::takeReadyVoice() {

@@ -270,6 +270,26 @@ TEST(RevControllerTests, PitchBendStillRespectsRevLimit) {
         << "bend must not push past the rev limiter";
 }
 
+TEST(RevControllerTests, ReservesCapacityForATenFingerChord) {
+    RevController controller = makeController();
+
+    // This checks the reserve() call directly (via heldNoteCapacity(), before
+    // any noteOn()), not just that ten notes happen to fit -- a
+    // std::vector's growth strategy could otherwise land on >=10 by
+    // coincidence after a reallocation, which would defeat the point of
+    // reserving upfront. If initialize()'s reserve(32) were dropped (or
+    // shrunk below 32), capacity here would be 0 (or too small) and this
+    // fails.
+    EXPECT_GE(controller.heldNoteCapacity(), 32u);
+
+    // A ten-finger chord must not trigger a reallocation on top of that.
+    const size_t before = controller.heldNoteCapacity();
+    for (int note = 60; note < 70; ++note) controller.noteOn(note);
+    EXPECT_EQ(controller.heldNoteCapacity(), before)
+        << "a 10-note chord reallocated, which is exactly the audio-thread "
+           "allocation this reserve() exists to prevent";
+}
+
 TEST(RevControllerTests, RevLimitIsSettableAtRuntime) {
     RevController controller = makeRunningController(4, 7000.0, 0.0);
     controller.noteOn(57);                     // 6600 rpm

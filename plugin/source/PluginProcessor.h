@@ -47,6 +47,14 @@ public:
     // Read-only view of the safety valve, for Phase 3's UI.
     double currentQualityScale() const { return m_qualityScale.load(); }
 
+    // Read-only view of SynthTap's starve counter (see synth_tap.h). Tightening
+    // Simulator's synthesizer-latency target trades latency for starvation
+    // risk; this is how that risk is monitored -- it should stay at zero
+    // during normal playback. For Phase 3's UI and for diagnostics/tests.
+    int starvedSamples() const {
+        return m_voice != nullptr ? m_voice->tap().starvedSamples() : 0;
+    }
+
     // Compiles and swaps in a new patch. Returns immediately; the load happens
     // on a background thread and the current voice keeps playing until it is
     // ready. Safe to call from the message thread or a UI callback.
@@ -75,6 +83,13 @@ private:
     // actually moves. See updateQualityScale() for why a single over/under
     // block is not enough evidence of a sustained trend.
     static constexpr int QualityScaleDebounceBlocks = 8;
+
+    // Fade duration applied when gating output on note-held state (see
+    // renderSubBlock()). The engine keeps running -- and, via the AGC
+    // leveler, keeps producing a far-from-quiet signal -- even with no note
+    // held, so a hard mute/unmute would click. 5-10 ms is short enough to
+    // feel instant on a note-on/note-off but long enough to not click.
+    static constexpr double NoteGateFadeSeconds = 0.008;
 
     void renderSubBlock(float *out, int numSamples);
     void applyControls();
@@ -126,6 +141,13 @@ private:
     std::atomic<double> m_qualityScale { 1.0 };
     int m_appliedSimFrequency = 0;
     std::vector<float> m_monoScratch;
+
+    // Output-gate envelope: 0 = silent, 1 = full level. Ramped by
+    // m_noteGateStep (per-sample, computed from NoteGateFadeSeconds and the
+    // host sample rate in prepareToPlay()) toward 1 while the controller is
+    // in State::Playing and toward 0 otherwise. Audio-thread only.
+    float m_noteGate = 0.0f;
+    float m_noteGateStep = 1.0f;
 
     // Consecutive-block counters driving the debounce above. Audio-thread
     // only, so plain ints suffice -- no atomics needed.
