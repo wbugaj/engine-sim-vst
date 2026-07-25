@@ -4,6 +4,7 @@ workspace/
 # Build directories
 build/
 build-release/
+build-plugin/
 
 # clangd cache and code completion files
 .cache

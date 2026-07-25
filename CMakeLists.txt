@@ -11,6 +11,10 @@ else ()
 endif ()
 option(BUILD_APP "Build the delta-studio desktop application" ${ENGINE_SIM_BUILD_APP_DEFAULT})
 
+# The JUCE plugin is opt-in: it pulls a large dependency and is not needed to
+# build or test the simulation core.
+option(BUILD_PLUGIN "Build the JUCE audio plugin" OFF)
+
 if (DTV)
     add_compile_definitions(ATG_ENGINE_SIM_VIDEO_CAPTURE)
 endif (DTV)
@@ -369,3 +373,7 @@ endif (PIRANHA_ENABLED)
 
 include(GoogleTest)
 gtest_discover_tests(engine-sim-test)
+
+if (BUILD_PLUGIN)
+    add_subdirectory(plugin)
+endif (BUILD_PLUGIN)
