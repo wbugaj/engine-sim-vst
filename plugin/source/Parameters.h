@@ -11,6 +11,12 @@ inline constexpr const char *velocityDepth = "velocityDepth";
 inline constexpr const char *bendRange     = "bendRange";
 inline constexpr const char *outputGain    = "outputGain";
 
+// Shared with PluginProcessor's rev-limit adoption logic: a load only adopts
+// the newly-loaded engine's own rev_limit into this parameter when the
+// parameter is still at this default, so a user's deliberate customization
+// (including one restored from saved state) is never silently overwritten.
+inline constexpr float revLimitDefaultRpm = 7000.0f;
+
 inline juce::AudioProcessorValueTreeState::ParameterLayout createLayout() {
     std::vector<std::unique_ptr<juce::RangedAudioParameter>> p;
 
@@ -25,7 +31,7 @@ inline juce::AudioProcessorValueTreeState::ParameterLayout createLayout() {
     // own rev_limit, since that is the value that keeps pitch intact.
     p.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID { revLimit, 1 }, "Rev Limit",
-        juce::NormalisableRange<float>(1000.0f, 12000.0f, 10.0f), 7000.0f,
+        juce::NormalisableRange<float>(1000.0f, 12000.0f, 10.0f), revLimitDefaultRpm,
         juce::AudioParameterFloatAttributes().withLabel("rpm")));
 
     p.push_back(std::make_unique<juce::AudioParameterFloat>(

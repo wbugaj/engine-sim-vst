@@ -3,6 +3,7 @@
 #include "../../include/units.h"
 
 #include <chrono>
+#include <cmath>
 
 EngineSimAudioProcessor::EngineSimAudioProcessor()
     : AudioProcessor(BusesProperties()
@@ -42,21 +43,43 @@ void EngineSimAudioProcessor::timerCallback() {
 void EngineSimAudioProcessor::prepareToPlay(
     double sampleRate, int maximumExpectedSamplesPerBlock)
 {
+    // Only a genuine change requires tearing down the current voice.
+    // EngineVoice::load() builds the Synthesizer for one specific
+    // sampleRate (Engine::createSimulator()'s audio-rate argument), so any
+    // rate change always needs a rebuild. Block size is different: SynthTap's
+    // FIFO and scratch buffer are sized once, from maxBlockSize, at load time
+    // (capacity = max(1024, maxBlockSize * 4)) and are never resized in
+    // place. A block-size *decrease* leaves that capacity untouched and still
+    // more than sufficient, so it is harmless; but an *increase* past what
+    // the FIFO was sized for means a full host block can no longer fit,
+    // render()/drain() will silently start padding with silence once the
+    // buffer runs dry faster than the synthesizer refills it -- an audible
+    // dropout, not just a missed optimization. So: rebuild on any sample-rate
+    // change, or a block-size increase past the current voice's capacity;
+    // nothing looser is correct, and anything stricter (e.g. rebuilding on
+    // every call, which is what this used to do) forces a redundant
+    // multi-second audible reload on ordinary session-restore and on a
+    // buffer-size *decrease*, neither of which needs one. A redundant reload
+    // is worse than a missed optimization here: EngineLoader::start() calls
+    // stopThread() when a load is already in flight, which blocks whichever
+    // thread called prepareToPlay() for as long as the in-flight compile
+    // takes to finish.
+    const bool needsRebuild =
+        sampleRate != m_loadedSampleRate
+        || maximumExpectedSamplesPerBlock > m_loadedBlockSize;
+
     m_hostSampleRate = sampleRate;
     m_maxBlockSize = maximumExpectedSamplesPerBlock;
     m_monoScratch.assign((size_t)juce::jmax(1, maximumExpectedSamplesPerBlock), 0.0f);
 
-    // The engine was built for a specific sample rate, so a rate change means
-    // a reload rather than a reconfigure; triggered below once the new rate
-    // is recorded above.
+    if (!needsRebuild) return;
+
     m_voice.reset();
     m_qualityScale.store(1.0);
     m_appliedSimFrequency = 0;
     m_highLoadStreak = 0;
     m_lowLoadStreak = 0;
 
-    // The Synthesizer is built for one audio rate, so a rate change needs a
-    // rebuild rather than a reconfigure.
     const juce::File script = currentScript();
     if (script.existsAsFile()) loadScript(script);
 }
@@ -190,14 +213,24 @@ void EngineSimAudioProcessor::processBlock(
 
         // Adopt the loaded engine's own rev limit: a note above it destroys
         // pitch via the spark-cut limiter, so the parameter should start at
-        // the engine's real value rather than the generic 7000 default.
+        // the engine's real value rather than the generic default -- but
+        // only when the user has not expressed a preference. Without this
+        // guard, restoring a session that saved a deliberately-lowered rev
+        // limit would restore that value via apvts.replaceState() and then
+        // have this same swap-adoption immediately overwrite it once the
+        // restored script finishes loading. Comparing against the default is
+        // an existing cached atomic read (m_revLimit->load(), already done
+        // every block below) plus one float comparison -- no new lock or
+        // allocation, so this adds no real audio-thread work.
         // setValueNotifyingHost() is NOT called here -- it takes a
         // CriticalSection and synchronously calls every parameter listener,
         // including the plugin wrapper's host-forwarding, so it is not
         // real-time-safe. This only does a lock-free atomic store; the
         // message-thread timerCallback() does the actual notification.
-        m_pendingRevLimitAdoption.store(
-            (float)m_voice->revLimitRpm(), std::memory_order_release);
+        if (std::fabs(m_revLimit->load() - params::revLimitDefaultRpm) < 1.0f) {
+            m_pendingRevLimitAdoption.store(
+                (float)m_voice->revLimitRpm(), std::memory_order_release);
+        }
 
         if (outgoing != nullptr) {
             m_loader.retireVoice(std::move(outgoing));
@@ -281,14 +314,26 @@ juce::File EngineSimAudioProcessor::currentScript() const {
 }
 
 void EngineSimAudioProcessor::loadScript(const juce::File &script) {
+    if (!script.existsAsFile()) {
+        // Do NOT assign m_scriptFile here: a path that never reaches the
+        // loader must not become "the current script" for either
+        // prepareToPlay()'s reload check or getStateInformation()'s
+        // persistence -- otherwise a single bad path silently survives into
+        // saved state and comes back as total silence with no diagnostic on
+        // restore. Surface the failure through m_pathError instead, which
+        // loadError() folds in below.
+        const juce::ScopedLock lock(m_pathLock);
+        m_pathError = "Script file does not exist: " + script.getFullPathName();
+        return;
+    }
+
     juce::File root;
     {
         const juce::ScopedLock lock(m_pathLock);
         m_scriptFile = script;
+        m_pathError.clear();
         root = m_assetRoot;
     }
-
-    if (!script.existsAsFile()) return;
 
     // Default the asset root to the script's own directory's parent when the
     // host has not told us otherwise. Engine scripts live in assets/ and import
@@ -303,7 +348,21 @@ void EngineSimAudioProcessor::loadScript(const juce::File &script) {
         m_assetRoot = root;
     }
 
+    // Snapshot what this load actually targets so prepareToPlay() can tell a
+    // genuine rate/block-size change from a redundant repeat later -- see the
+    // member comment in the header.
+    m_loadedSampleRate = m_hostSampleRate;
+    m_loadedBlockSize = m_maxBlockSize;
+
     m_loader.start(script, root, m_hostSampleRate, m_maxBlockSize);
+}
+
+juce::String EngineSimAudioProcessor::loadError() const {
+    {
+        const juce::ScopedLock lock(m_pathLock);
+        if (m_pathError.isNotEmpty()) return m_pathError;
+    }
+    return m_loader.lastError();
 }
 
 void EngineSimAudioProcessor::getStateInformation(juce::MemoryBlock &destData) {

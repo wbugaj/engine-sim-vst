@@ -56,8 +56,10 @@ public:
     juce::File assetRoot() const;
     void setAssetRoot(const juce::File &root);
 
-    // Empty when the last load succeeded or none has been attempted.
-    juce::String loadError() const { return m_loader.lastError(); }
+    // Empty when the last load succeeded or none has been attempted. Covers
+    // both a compile/crank failure from the loader and a failure that never
+    // reached the loader at all (e.g. a nonexistent path) -- see m_pathError.
+    juce::String loadError() const;
     bool isLoading() const { return m_loader.isLoading(); }
 
 private:
@@ -95,6 +97,22 @@ private:
     juce::CriticalSection m_pathLock;
     juce::File m_scriptFile;
     juce::File m_assetRoot;
+
+    // Set when loadScript() is given a path that fails before ever reaching
+    // the loader (currently just "does not exist"). EngineLoader::lastError()
+    // only covers failures the loader itself observes, so a rejection this
+    // early needs its own error surface -- otherwise it is swallowed with
+    // nothing for loadError() to report, and m_scriptFile is never updated to
+    // the bad path in the first place, so it can't poison saved state either.
+    juce::String m_pathError;
+
+    // The sample rate and block-size ceiling the CURRENT voice (or the
+    // in-flight load replacing it) was actually built for -- set only when
+    // loadScript() actually starts a load, not on every prepareToPlay() call.
+    // prepareToPlay() compares its incoming values against these to decide
+    // whether a rebuild is genuinely needed; see the comment there.
+    double m_loadedSampleRate = 0.0;
+    int m_loadedBlockSize = 0;
 
     // Set by processBlock() (audio thread) right after a voice swap, with the
     // newly-loaded engine's own rev_limit. A lock-free atomic store is the
