@@ -17,3 +17,6 @@ compile_commands.json
 
 # es_script::Compiler always creates this in the CWD
 /error_log.log
+
+# superpowers subagent-driven-development scratch (ledger, briefs, review packages)
+.superpowers/
