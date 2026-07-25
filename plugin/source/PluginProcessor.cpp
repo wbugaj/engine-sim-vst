@@ -54,16 +54,29 @@ void EngineSimAudioProcessor::prepareToPlay(
     // the FIFO was sized for means a full host block can no longer fit,
     // render()/drain() will silently start padding with silence once the
     // buffer runs dry faster than the synthesizer refills it -- an audible
-    // dropout, not just a missed optimization. So: rebuild on any sample-rate
-    // change, or a block-size increase past the current voice's capacity;
-    // nothing looser is correct, and anything stricter (e.g. rebuilding on
-    // every call, which is what this used to do) forces a redundant
-    // multi-second audible reload on ordinary session-restore and on a
-    // buffer-size *decrease*, neither of which needs one. A redundant reload
-    // is worse than a missed optimization here: EngineLoader::start() calls
-    // stopThread() when a load is already in flight, which blocks whichever
-    // thread called prepareToPlay() for as long as the in-flight compile
-    // takes to finish.
+    // dropout, not just a missed optimization.
+    //
+    // The guard below is deliberately more conservative than that worst case
+    // strictly requires: it rebuilds as soon as the new block size exceeds
+    // m_loadedBlockSize (the raw block size the live voice was actually built
+    // for), not the FIFO's true capacity headroom (max(1024, m_loadedBlockSize
+    // * 4)). E.g. a voice built at 512 has capacity 2048, so a bump to 1024
+    // would still fit with no dropout risk -- yet this still forces a
+    // reload. That means the check only ever over-triggers (an occasional
+    // avoidable reload, and the click that comes with it -- see
+    // docs/building-macos.md's "Known limitations"), never under-triggers (an
+    // actual dropout), which is the side to err on: comparing against the
+    // real capacity instead would be a possible future optimization to avoid
+    // some of those reloads, not a correctness fix. So: rebuild on any
+    // sample-rate change, or whenever the new block size exceeds the block
+    // size the current voice was actually built for; nothing looser than
+    // that is correct, and anything stricter (e.g. rebuilding on every call,
+    // which is what this used to do) forces a redundant multi-second audible
+    // reload on ordinary session-restore and on a buffer-size *decrease*,
+    // neither of which needs one. A redundant reload is worse than a missed
+    // optimization here: EngineLoader::start() calls stopThread() when a load
+    // is already in flight, which blocks whichever thread called
+    // prepareToPlay() for as long as the in-flight compile takes to finish.
     const bool needsRebuild =
         sampleRate != m_loadedSampleRate
         || maximumExpectedSamplesPerBlock > m_loadedBlockSize;

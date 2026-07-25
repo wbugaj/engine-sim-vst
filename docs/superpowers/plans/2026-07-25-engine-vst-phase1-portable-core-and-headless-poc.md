@@ -1178,7 +1178,19 @@ git commit -m "feat: headless CLI renders MIDI note sequences through the engine
 
 These get their own plans once the PoC's measurements exist; planning them now would require inventing numbers.
 
-**Phase 2 — JUCE plugin (plan after PoC):** JUCE AudioProcessor wrapper; physics run synchronously inside `processBlock` (~`blockSize/hostRate × simFrequency` steps per block — PoC gives the real CPU cost per engine config); `Synthesizer` output converted to float at host sample rate (parameterize the hardcoded 44100 and the int16/AGC stage); replace the naive 10,000-tap time-domain convolution with FFT partitioned convolution; `RevController` becomes the (mono/legato) voice with a dyno-stiffness "glide" parameter blending toward `Governor`-based throttle tracking; `.mr` file chooser + hot reload as the patch mechanism; MIDI velocity → throttle, pitch bend → RPM offset. Key decision gates from the PoC: CPU per block, achieved-pitch error, subjective quality of dyno-hold note transitions.
+**Phase 2 — JUCE plugin: COMPLETE.** See
+`docs/superpowers/specs/2026-07-25-engine-vst-phase2-juce-plugin-design.md` and
+`docs/superpowers/plans/2026-07-25-engine-vst-phase2-juce-plugin.md`.
+
+One prediction in this roadmap was wrong and was reversed on measurement: FFT partitioned
+convolution was **not** needed and was rejected on merit. The naive 10,000-tap loop was slow
+only because a single floating-point accumulator created a serial dependency that blocked
+auto-vectorization; eight independent accumulators gave 5.19× in portable C++ with no new
+dependency and, critically, no added latency. Partitioned FFT convolution would have forced
+the per-sample DSP chain to become block-based *and* added latency, to beat a dot product that
+now costs 1–10% of a core.
+
+Original plan text, for the record: JUCE AudioProcessor wrapper; physics run synchronously inside `processBlock` (~`blockSize/hostRate × simFrequency` steps per block — PoC gives the real CPU cost per engine config); `Synthesizer` output converted to float at host sample rate (parameterize the hardcoded 44100 and the int16/AGC stage); replace the naive 10,000-tap time-domain convolution with FFT partitioned convolution; `RevController` becomes the (mono/legato) voice with a dyno-stiffness "glide" parameter blending toward `Governor`-based throttle tracking; `.mr` file chooser + hot reload as the patch mechanism; MIDI velocity → throttle, pitch bend → RPM offset. Key decision gates from the PoC: CPU per block, achieved-pitch error, subjective quality of dyno-hold note transitions.
 
 **Phase 3 — Plugin UI (plan after Phase 2):** JUCE reimplementation of the gauge cluster aesthetic (tach with redline arc, throttle display, output-waveform oscilloscope, mixer knobs mapping to `Synthesizer::AudioParameters`); the engine cutaway view is optional and last.
 
