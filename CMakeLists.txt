@@ -353,6 +353,7 @@ add_executable(engine-sim-test
     test/convolution_filter_tests.cpp
     test/synthesizer_float_tests.cpp
     test/synth_tap_tests.cpp
+    test/simulator_teardown_tests.cpp
 )
 
 target_link_libraries(engine-sim-test

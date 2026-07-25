@@ -169,6 +169,14 @@ void Simulator::endFrame() {
 
 void Simulator::destroy() {
     m_synthesizer.destroy();
+
+    // Allocated in initialize(); nothing used to free it, so ~Simulator()'s
+    // assert(m_dynoTorqueSamples == nullptr) could never be satisfied and
+    // `delete simulator` always aborted. Guarded and nulled so a second
+    // destroy() -- releaseSimulation() calls this too -- cannot double-free.
+    delete[] m_dynoTorqueSamples;
+    m_dynoTorqueSamples = nullptr;
+    m_lastDynoTorqueSample = 0;
 }
 
 void Simulator::startAudioRenderingThread() {

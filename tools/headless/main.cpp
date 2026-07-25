@@ -211,13 +211,7 @@ int main(int argc, char **argv) {
         rendered.size(), rendered.size() / (double)AudioSampleRate, argv[3]);
 
     simulator->releaseSimulation();
-    // Deliberately not `delete simulator;` here: ~Simulator() asserts that
-    // m_system and m_dynoTorqueSamples are null, but releaseSimulation()/
-    // destroy() in src/simulator.cpp never clear either field (a pre-existing
-    // core bug -- src/ is out of scope for this task). The process exits
-    // immediately after this point, so the OS reclaims the memory; running
-    // the destructor here would only trip that assertion and abort with a
-    // non-zero exit code after the WAV has already been written correctly.
+    delete simulator;
     compiler.destroy();
 
     return 0;
