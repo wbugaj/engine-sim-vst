@@ -48,7 +48,11 @@ juce_add_plugin(EngineSimVST
 
 target_sources(EngineSimVST PRIVATE
     source/PluginProcessor.cpp
-    source/PluginProcessor.h)
+    source/PluginProcessor.h
+    source/EngineVoice.cpp
+    source/EngineVoice.h
+    source/EngineLoader.cpp
+    source/EngineLoader.h)
 
 target_compile_features(EngineSimVST PRIVATE cxx_std_17)
 
