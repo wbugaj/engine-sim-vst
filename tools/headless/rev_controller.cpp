@@ -51,13 +51,23 @@ bool parseNoteSequence(const std::string &text, std::vector<NoteEvent> *out) {
 
 void RevController::initialize(const Config &config) {
     m_config = config;
-    m_state = State::Off;
     m_heldNotes.clear();
     m_crankTimer = 0.0;
+    m_glidedRpm = config.idleRpm;
+    m_pitchBendSemitones = 0.0;
+    m_velocityDepth = 1.0;
+
+    // Always-running mode cranks straight away so the first note is not stuck
+    // behind a 1-2 second start-up.
+    m_state = config.alwaysRunning ? State::Cranking : State::Off;
 }
 
-void RevController::noteOn(int midiNote) {
-    m_heldNotes.push_back(midiNote);
+void RevController::noteOn(int midiNote, float velocity) {
+    HeldNote held;
+    held.note = midiNote;
+    held.velocity = velocity;
+    m_heldNotes.push_back(held);
+
     if (m_state == State::Off) {
         m_state = State::Cranking;
         m_crankTimer = 0.0;
@@ -65,9 +75,11 @@ void RevController::noteOn(int midiNote) {
 }
 
 void RevController::noteOff(int midiNote) {
-    auto it = std::find(m_heldNotes.rbegin(), m_heldNotes.rend(), midiNote);
-    if (it != m_heldNotes.rend()) {
-        m_heldNotes.erase(std::next(it).base());
+    for (auto it = m_heldNotes.rbegin(); it != m_heldNotes.rend(); ++it) {
+        if (it->note == midiNote) {
+            m_heldNotes.erase(std::next(it).base());
+            break;
+        }
     }
 
     if (m_heldNotes.empty() && m_state == State::Playing) {
@@ -94,15 +106,45 @@ void RevController::update(double measuredRpm, double dt) {
     case State::Off:
         break;
     }
+
+    // Advance the glide slew toward the commanded target.
+    const double target = targetRpm();
+    if (m_config.glideSeconds <= 0.0 || dt <= 0.0) {
+        m_glidedRpm = target;
+        return;
+    }
+
+    const double span =
+        std::max(1.0, m_config.revLimitRpm - m_config.idleRpm);
+    const double maxDelta = (span / m_config.glideSeconds) * dt;
+    const double delta = target - m_glidedRpm;
+
+    if (std::abs(delta) <= maxDelta) m_glidedRpm = target;
+    else m_glidedRpm += (delta > 0 ? maxDelta : -maxDelta);
 }
 
 double RevController::targetRpm() const {
     if (m_state == State::Playing && !m_heldNotes.empty()) {
-        const double rpm = noteToRpm(m_heldNotes.back(), m_config.cylinderCount);
-        return std::clamp(rpm, m_config.idleRpm, std::max(m_config.revLimitRpm, m_config.idleRpm));
+        const double bent =
+            noteFrequency(m_heldNotes.back().note)
+            * std::pow(2.0, m_pitchBendSemitones / 12.0)
+            * 120.0 / m_config.cylinderCount;
+        return std::clamp(
+            bent,
+            m_config.idleRpm,
+            std::max(m_config.revLimitRpm, m_config.idleRpm));
     }
 
     return m_config.idleRpm;
+}
+
+double RevController::throttle() const {
+    if (m_state != State::Playing || m_heldNotes.empty()) return 0.0;
+
+    // depth 0 ignores velocity entirely; depth 1 maps velocity straight to
+    // throttle. In between, velocity lifts the throttle off a floor.
+    const double velocity = (double)m_heldNotes.back().velocity;
+    return 1.0 - m_velocityDepth * (1.0 - velocity);
 }
 
 int RevController::highestPlayableNote() const {

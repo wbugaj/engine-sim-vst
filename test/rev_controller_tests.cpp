@@ -113,3 +113,173 @@ TEST(RevControllerTests, RejectsMalformedSequence) {
     EXPECT_FALSE(parseNoteSequence("abc:1.0", &events));
     EXPECT_FALSE(parseNoteSequence("", &events));
 }
+
+namespace {
+    // Drives the controller to the Playing state the way the plugin does:
+    // always-running, so it cranks at construction rather than on first note.
+    RevController makeRunningController(
+        int cylinders = 4,
+        double revLimit = 7000.0,
+        double glideSeconds = 0.0)
+    {
+        RevController::Config config;
+        config.cylinderCount = cylinders;
+        config.revLimitRpm = revLimit;
+        config.idleRpm = 1000.0;
+        config.crankingExitRpm = 400.0;
+        config.maxCrankTime = 3.0;
+        config.alwaysRunning = true;
+        config.glideSeconds = glideSeconds;
+
+        RevController controller;
+        controller.initialize(config);
+        // One update above the cranking exit speed leaves Cranking for Idle.
+        controller.update(800.0, 0.01);
+        return controller;
+    }
+}
+
+TEST(RevControllerTests, AlwaysRunningStartsCrankingWithoutANote) {
+    RevController::Config config;
+    config.cylinderCount = 4;
+    config.revLimitRpm = 7000.0;
+    config.idleRpm = 1000.0;
+    config.crankingExitRpm = 400.0;
+    config.maxCrankTime = 3.0;
+    config.alwaysRunning = true;
+
+    RevController controller;
+    controller.initialize(config);
+
+    // The engine must already be turning before any MIDI arrives, so the first
+    // note is not delayed by a 1-2 second crank.
+    EXPECT_EQ(controller.state(), RevController::State::Cranking);
+    EXPECT_TRUE(controller.starterEnabled());
+
+    controller.update(800.0, 0.01);
+    EXPECT_EQ(controller.state(), RevController::State::Idle);
+    EXPECT_FALSE(controller.starterEnabled());
+}
+
+TEST(RevControllerTests, DefaultConfigStillStartsOff) {
+    // The CLI relies on cranking being triggered by the first note.
+    RevController controller = makeController();
+    EXPECT_EQ(controller.state(), RevController::State::Off);
+}
+
+TEST(RevControllerTests, GlideZeroSnapsImmediately) {
+    RevController controller = makeRunningController(4, 7000.0, 0.0);
+    controller.noteOn(45);                     // 3300 rpm on an inline-4
+    controller.update(1000.0, 0.01);
+
+    EXPECT_NEAR(controller.targetRpm(), 3300.0, 1E-3);
+    EXPECT_NEAR(controller.glidedRpm(), 3300.0, 1E-3);
+}
+
+TEST(RevControllerTests, GlideRampsAtFullSpanPerGlideTime) {
+    // glide = 1 s means the full idle..revLimit span (1000..7000 = 6000 rpm)
+    // takes one second, i.e. 6000 rpm/s.
+    RevController controller = makeRunningController(4, 7000.0, 1.0);
+    controller.noteOn(45);                     // target 3300 rpm
+
+    // Starting at idle (1000), reaching 3300 needs 2300 rpm => ~0.3833 s.
+    EXPECT_NEAR(controller.glidedRpm(), 1000.0, 1E-3);
+
+    controller.update(1000.0, 0.1);            // +600 rpm
+    EXPECT_NEAR(controller.glidedRpm(), 1600.0, 1.0);
+
+    controller.update(1600.0, 0.1);            // +600 rpm
+    EXPECT_NEAR(controller.glidedRpm(), 2200.0, 1.0);
+
+    // Long enough to arrive, and it must not overshoot.
+    controller.update(2200.0, 5.0);
+    EXPECT_NEAR(controller.glidedRpm(), 3300.0, 1E-3);
+    EXPECT_NEAR(controller.targetRpm(), 3300.0, 1E-3);
+}
+
+TEST(RevControllerTests, GlideRampsDownwardToo) {
+    RevController controller = makeRunningController(4, 7000.0, 1.0);
+    controller.noteOn(57);                     // 6600 rpm
+    controller.update(1000.0, 10.0);           // settle at the top
+    ASSERT_NEAR(controller.glidedRpm(), 6600.0, 1E-3);
+
+    controller.noteOff(57);
+    controller.noteOn(45);                     // 3300 rpm
+    controller.update(6600.0, 0.1);            // -600 rpm
+    EXPECT_NEAR(controller.glidedRpm(), 6000.0, 1.0);
+
+    controller.update(6000.0, 10.0);
+    EXPECT_NEAR(controller.glidedRpm(), 3300.0, 1E-3);
+}
+
+TEST(RevControllerTests, VelocityScalesThrottle) {
+    RevController controller = makeRunningController();
+    controller.setVelocityToThrottleDepth(1.0);
+
+    controller.noteOn(45, 1.0f);
+    controller.update(1000.0, 0.01);
+    EXPECT_NEAR(controller.throttle(), 1.0, 1E-6);
+
+    controller.noteOff(45);
+    controller.noteOn(45, 0.5f);
+    controller.update(1000.0, 0.01);
+    EXPECT_NEAR(controller.throttle(), 0.5, 1E-6);
+}
+
+TEST(RevControllerTests, VelocityDepthZeroIgnoresVelocity) {
+    RevController controller = makeRunningController();
+    controller.setVelocityToThrottleDepth(0.0);
+
+    controller.noteOn(45, 0.1f);
+    controller.update(1000.0, 0.01);
+    EXPECT_NEAR(controller.throttle(), 1.0, 1E-6)
+        << "with depth 0 the throttle must ignore velocity entirely";
+}
+
+TEST(RevControllerTests, ThrottleIsClosedWhenIdle) {
+    RevController controller = makeRunningController();
+    EXPECT_NEAR(controller.throttle(), 0.0, 1E-6);
+}
+
+TEST(RevControllerTests, PitchBendOffsetsTargetRpm) {
+    RevController controller = makeRunningController(4, 12000.0, 0.0);
+    controller.setPitchBendSemitones(0.0);
+    controller.noteOn(45);
+    controller.update(1000.0, 0.01);
+    const double base = controller.targetRpm();
+    EXPECT_NEAR(base, 3300.0, 1E-3);
+
+    // +12 semitones doubles the firing frequency, hence the RPM.
+    controller.setPitchBendSemitones(12.0);
+    controller.update(base, 0.01);
+    EXPECT_NEAR(controller.targetRpm(), 6600.0, 1E-1);
+
+    // -12 semitones halves it.
+    controller.setPitchBendSemitones(-12.0);
+    controller.update(base, 0.01);
+    EXPECT_NEAR(controller.targetRpm(), 1650.0, 1E-1);
+}
+
+TEST(RevControllerTests, PitchBendStillRespectsRevLimit) {
+    RevController controller = makeRunningController(4, 7000.0, 0.0);
+    controller.noteOn(57);                     // 6600 rpm, just under the limit
+    controller.setPitchBendSemitones(12.0);    // would ask for 13200
+    controller.update(1000.0, 0.01);
+
+    EXPECT_NEAR(controller.targetRpm(), 7000.0, 1E-3)
+        << "bend must not push past the rev limiter";
+}
+
+TEST(RevControllerTests, RevLimitIsSettableAtRuntime) {
+    RevController controller = makeRunningController(4, 7000.0, 0.0);
+    controller.noteOn(57);                     // 6600 rpm
+    controller.update(1000.0, 0.01);
+    EXPECT_NEAR(controller.targetRpm(), 6600.0, 1E-3);
+
+    controller.setRevLimitRpm(5000.0);
+    controller.update(1000.0, 0.01);
+    EXPECT_NEAR(controller.targetRpm(), 5000.0, 1E-3);
+
+    // The playable range tracks the new limit too.
+    EXPECT_LT(controller.highestPlayableNote(), 57);
+}
