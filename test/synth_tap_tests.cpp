@@ -124,3 +124,37 @@ TEST(SynthTapTests, ResetClearsBufferedAudio) {
 
     synth.destroy();
 }
+
+TEST(SynthTapTests, RenderDoesNotDuplicateSamplesAcrossAShortFrame) {
+    Synthesizer synth;
+    synth.initialize(tapParameters());
+    const int16_t identity[1] = { 32767 };
+    synth.initializeImpulseResponse(identity, 1, 1.0f, 0);
+
+    headless::SynthTap tap;
+    tap.initialize(&synth, 512);
+
+    // Push a small frame's worth of input -- 10 input samples, which at
+    // 44100/10000 yields roughly 44 audio samples, far short of the 512
+    // requested below. RingBuffer::read() does not advance m_start -- only
+    // endInputBlock() does, via removeBeginning() -- so a naive
+    // renderAudioSync that lacks the m_inputSamplesRead guard would re-read
+    // this same unconsumed window on every iteration of SynthTap::render()'s
+    // while loop, manufacturing duplicate audio until the FIFO filled to
+    // `blockSize`. With the guard, render() gets exactly one productive call
+    // and stops, leaving the shortfall for drain() to zero-pad.
+    const int blockSize = 512;
+    pushInput(&synth, 10);
+    synth.endInputBlock();
+
+    tap.render(blockSize);
+
+    // The tap must not have manufactured extra samples from thin air by
+    // re-rendering the same input window before the next endInputBlock().
+    EXPECT_LT(tap.available(), blockSize);
+
+    std::vector<float> out((size_t)blockSize, -99.0f);
+    EXPECT_EQ(tap.drain(out.data(), blockSize), blockSize);
+
+    synth.destroy();
+}

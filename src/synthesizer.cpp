@@ -257,6 +257,15 @@ void Synthesizer::renderAudio() {
 int Synthesizer::renderAudioSync(int maxSamples, float *out) {
     if (m_inputChannelCount == 0 || m_inputChannels == nullptr) return 0;
 
+    // One render per input block. RingBuffer::read() does not advance m_start --
+    // only endInputBlock() does, via removeBeginning() -- so a second call
+    // before the next endInputBlock() would re-read the identical window and
+    // push it through the stateful filter chain twice. The threaded
+    // renderAudio() is protected from this by its !m_processed predicate;
+    // this path needs an explicit guard. SynthTap::render()'s retry loop is
+    // exactly the caller that would otherwise do it.
+    if (m_inputSamplesRead != 0) return 0;
+
     // transferBuffer holds m_inputBufferSize floats; never read past it.
     const int capacity = std::min(maxSamples, m_inputBufferSize);
     const int available = (int)m_inputChannels[0].data.size();
