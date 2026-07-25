@@ -126,6 +126,13 @@ void Synthesizer::destroy() {
     for (int i = 0; i < m_inputChannelCount; ++i) {
         m_inputChannels[i].data.destroy();
         m_filters[i].convolution.destroy();
+
+        // Allocated in initialize() (new float[inputBufferSize]) and never
+        // freed here -- ~176 KB per exhaust channel at the default buffer
+        // size, lost on every patch reload once a plugin starts retiring
+        // voices. Guarded and nulled so a second destroy() cannot double-free.
+        delete[] m_inputChannels[i].transferBuffer;
+        m_inputChannels[i].transferBuffer = nullptr;
     }
 
     delete[] m_inputChannels;
