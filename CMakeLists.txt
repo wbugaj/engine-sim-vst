@@ -349,6 +349,7 @@ add_executable(engine-sim-test
     test/wav_io_tests.cpp
     test/rev_controller_tests.cpp
     test/convolution_filter_tests.cpp
+    test/synthesizer_float_tests.cpp
 )
 
 target_link_libraries(engine-sim-test
