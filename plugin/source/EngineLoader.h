@@ -54,6 +54,13 @@ private:
     // Voices handed to retireVoice(), awaiting disposal by timerCallback().
     std::atomic<EngineVoice *> m_retiring { nullptr };
 
+    // Counts voices leaked by retireVoice() because m_retiring was still
+    // occupied (see the comment there). Incremented on the audio thread with
+    // a plain atomic add -- no I/O -- and drained and logged from
+    // timerCallback() on the message thread, which is where doing the actual
+    // juce::Logger::writeToLog() (allocation + file I/O) is safe.
+    std::atomic<int> m_leakedRetireCount { 0 };
+
     juce::CriticalSection m_errorLock;
     juce::String m_lastError;
 

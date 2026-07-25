@@ -92,14 +92,14 @@ void EngineLoader::retireVoice(std::unique_ptr<EngineVoice> voice) {
     // ~EngineVoice() is not audio-thread-safe -- so it is intentionally
     // leaked instead of freed. A bounded, rare, documented trade-off:
     // never block or free on the audio thread, even if it costs a leak.
-    // Logged unconditionally (not just under a Debug-only jassert) so a
-    // Release build still surfaces the leak instead of it being invisible.
+    // This is signalled, not logged, from here: juce::Logger::writeToLog()
+    // can allocate and do file I/O, neither of which belongs on the audio
+    // thread even in an already-anomalous path. timerCallback() (message
+    // thread) observes the counter and does the actual logging instead, so
+    // the leak is still visible in Release builds without putting I/O on
+    // this call stack.
     if (previous != nullptr) {
-        juce::Logger::writeToLog(
-            "EngineLoader::retireVoice(): a previous retiring voice had not "
-            "yet been drained by the timer callback; it is being leaked "
-            "rather than freed here, since freeing it would run "
-            "~EngineVoice() on the audio thread.");
+        m_leakedRetireCount.fetch_add(1, std::memory_order_relaxed);
     }
     jassert(previous == nullptr);
     juce::ignoreUnused(previous);
@@ -112,6 +112,20 @@ juce::String EngineLoader::lastError() const {
 
 void EngineLoader::timerCallback() {
     delete m_retiring.exchange(nullptr);
+
+    // Message thread: safe to allocate and do file I/O here, unlike in
+    // retireVoice() where this count is incremented. exchange(0) both reads
+    // and resets atomically so a leak between this check and the next timer
+    // tick is never double-reported (or silently dropped).
+    const int leaked = m_leakedRetireCount.exchange(0, std::memory_order_relaxed);
+    if (leaked > 0) {
+        juce::Logger::writeToLog(
+            "EngineLoader::retireVoice(): " + juce::String(leaked)
+            + " previous retiring voice(s) had not yet been drained by the "
+              "timer callback and were leaked rather than freed, since "
+              "freeing them would have run ~EngineVoice() on the audio "
+              "thread.");
+    }
 }
 
 void EngineLoader::run() {

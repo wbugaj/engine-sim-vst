@@ -30,6 +30,8 @@ void EngineSimAudioProcessor::prepareToPlay(
     m_voice.reset();
     m_qualityScale.store(1.0);
     m_appliedSimFrequency = 0;
+    m_highLoadStreak = 0;
+    m_lowLoadStreak = 0;
 }
 
 void EngineSimAudioProcessor::releaseResources() {
@@ -93,11 +95,39 @@ void EngineSimAudioProcessor::updateQualityScale(
     const double load = elapsedSeconds / blockSeconds;
     double scale = m_qualityScale.load();
 
-    // Hysteresis: setSimulationFrequency feeds Synthesizer::setInputSampleRate,
-    // which takes a mutex when the value actually changes, so the scale must
-    // move rarely rather than every block.
-    if (load > 0.75) scale *= 0.9;
-    else if (load < 0.4) scale *= 1.05;
+    // The 0.4-0.75 dead zone alone only suppresses a change while load stays
+    // *inside* the band -- it does nothing to stop alternating blocks from
+    // ping-ponging across a boundary (e.g. a MIDI-dense block pushing load
+    // over 0.75 followed by a quiet block dropping it under 0.4). That would
+    // flip `target` every other block and churn setSimulationFrequency's
+    // underlying mutex (via Synthesizer::setInputSampleRate, which takes it
+    // whenever the value actually changes) right when the CPU is already
+    // strained -- the worst possible moment. So on top of the dead zone,
+    // require QualityScaleDebounceBlocks consecutive blocks on the same side
+    // of the threshold before the scale actually moves; a single spike (or
+    // even several, if they don't sustain) resets the streak and changes
+    // nothing.
+    if (load > 0.75) {
+        m_highLoadStreak++;
+        m_lowLoadStreak = 0;
+    }
+    else if (load < 0.4) {
+        m_lowLoadStreak++;
+        m_highLoadStreak = 0;
+    }
+    else {
+        m_highLoadStreak = 0;
+        m_lowLoadStreak = 0;
+    }
+
+    if (m_highLoadStreak >= QualityScaleDebounceBlocks) {
+        scale *= 0.9;
+        m_highLoadStreak = 0;
+    }
+    else if (m_lowLoadStreak >= QualityScaleDebounceBlocks) {
+        scale *= 1.05;
+        m_lowLoadStreak = 0;
+    }
 
     scale = juce::jlimit(0.5, 1.0, scale);
     m_qualityScale.store(scale);
@@ -128,6 +158,8 @@ void EngineSimAudioProcessor::processBlock(
         m_voice = std::move(ready);
         m_appliedSimFrequency = 0;
         m_qualityScale.store(1.0);
+        m_highLoadStreak = 0;
+        m_lowLoadStreak = 0;
 
         if (outgoing != nullptr) {
             m_loader.retireVoice(std::move(outgoing));

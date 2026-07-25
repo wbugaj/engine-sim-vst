@@ -52,6 +52,18 @@ bool parseNoteSequence(const std::string &text, std::vector<NoteEvent> *out) {
 void RevController::initialize(const Config &config) {
     m_config = config;
     m_heldNotes.clear();
+
+    // Reserve headroom so the first noteOn() after a (re)load doesn't
+    // heap-allocate. clear() alone leaves capacity at 0. The plugin calls
+    // noteOn() directly from processBlock on the audio thread, so this
+    // matters there even though the offline CLI (the original caller) never
+    // cared. 8 is comfortably above any realistic simultaneous-held-note
+    // count for a single MIDI performer (two hands' worth of held notes plus
+    // sustain/legato overlap), so a reallocation should never actually be
+    // needed in practice; it is cheap insurance, not a hard limit -- the
+    // vector still grows past 8 if it has to, just not silently for granted.
+    m_heldNotes.reserve(8);
+
     m_crankTimer = 0.0;
     m_glidedRpm = config.idleRpm;
     m_pitchBendSemitones = 0.0;

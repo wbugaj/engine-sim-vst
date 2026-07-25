@@ -49,6 +49,12 @@ private:
     // the next boundary instead.
     static constexpr int MinSubBlock = 32;
 
+    // Debounce for the quality-scale safety valve: how many consecutive
+    // blocks must land on the same side of the load band before the scale
+    // actually moves. See updateQualityScale() for why a single over/under
+    // block is not enough evidence of a sustained trend.
+    static constexpr int QualityScaleDebounceBlocks = 8;
+
     void renderSubBlock(float *out, int numSamples);
     void applyControls();
     void updateQualityScale(double blockSeconds, double elapsedSeconds);
@@ -70,6 +76,11 @@ private:
     std::atomic<double> m_qualityScale { 1.0 };
     int m_appliedSimFrequency = 0;
     std::vector<float> m_monoScratch;
+
+    // Consecutive-block counters driving the debounce above. Audio-thread
+    // only, so plain ints suffice -- no atomics needed.
+    int m_highLoadStreak = 0;
+    int m_lowLoadStreak = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(EngineSimAudioProcessor)
 };
