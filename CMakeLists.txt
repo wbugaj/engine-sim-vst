@@ -155,6 +155,14 @@ target_link_libraries(engine-sim
 target_include_directories(engine-sim
     PUBLIC dependencies/submodules)
 
+add_library(engine-sim-headless STATIC
+    tools/headless/wav_io.cpp
+    tools/headless/rev_controller.cpp
+
+    tools/headless/wav_io.h
+    tools/headless/rev_controller.h
+)
+
 if (PIRANHA_ENABLED)
     add_library(engine-sim-script-interpreter STATIC
         # Source files
@@ -328,11 +336,14 @@ add_executable(engine-sim-test
     test/gas_system_tests.cpp
     test/function_test.cpp
     test/synthesizer_tests.cpp
+    test/wav_io_tests.cpp
+    test/rev_controller_tests.cpp
 )
 
 target_link_libraries(engine-sim-test
     gtest_main
     engine-sim
+    engine-sim-headless
 )
 
 include(GoogleTest)
