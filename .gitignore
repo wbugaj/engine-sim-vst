@@ -23,3 +23,8 @@ compile_commands.json
 
 # superpowers subagent-driven-development scratch (ledger, briefs, review packages)
 .superpowers/
+
+# Local JUCE source cache for the plugin build (see docs/STATUS.md).
+# ~190 MB, pinned at tag 8.0.15. Reused via -DJUCE_DIR=dependencies/juce so a
+# fresh worktree does not re-fetch it. Not vendored -- deliberately untracked.
+dependencies/juce/
