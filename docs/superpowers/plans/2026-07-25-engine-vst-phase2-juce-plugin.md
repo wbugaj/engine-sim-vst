@@ -35,7 +35,9 @@
 | `CMakeLists.txt` | Modify | piranha patch automation; `BUILD_PLUGIN` option; new test files |
 | `include/convolution_filter.h`, `src/convolution_filter.cpp` | Modify | contiguous double-buffered shift register + 8 independent accumulators |
 | `include/synthesizer.h`, `src/synthesizer.cpp` | Modify | `renderAudioFloat`, non-blocking `renderAudioSync`, `readAudioOutputFloat` |
-| `include/simulator.h`, `src/simulator.cpp` | Modify | audio sample rate from a setter, not hardcoded `44100` |
+| `include/simulator.h`, `src/simulator.cpp` | Modify | audio sample rate from a setter; free the synthesizer and dyno samples on teardown |
+| `src/piston_engine_simulator.cpp` | Modify | chain `destroy()` to `Simulator::destroy()` so the synthesizer is freed |
+| `test/simulator_teardown_tests.cpp` | Create | release-then-delete is safe, idempotent, leak-free |
 | `tools/headless/wav_io.h`, `.cpp` | Modify | `WAVE_FORMAT_EXTENSIBLE`; deinterleave multi-channel to channel 0 |
 | `tools/headless/rev_controller.h`, `.cpp` | Modify | glide slew, velocity→throttle, pitch bend, parameterized rev limit, always-running mode |
 | `scripting/include/compiler.h`, `scripting/src/compiler.cpp` | Modify | configurable asset root + error-log path; reset the `s_output` singleton; serialize compilation |
@@ -54,19 +56,22 @@
 
 ## Task sequence and dependencies
 
-Fourteen tasks. **Tasks 1–8** touch only the core, CLI and tests, and are fully verifiable with
-`ctest` + `engine-sim-cli` — no JUCE needed. **Tasks 9–14** build the plugin and depend on 2–8.
+Fifteen tasks. **Tasks 1–9** touch only the core, CLI and tests, and are fully verifiable with
+`ctest` + `engine-sim-cli` — no JUCE needed. **Tasks 10–15** build the plugin and depend on 1–9.
 
-Dependency notes for parallel execution:
-- Task 1 first (a clean configure unblocks everything else).
-- Tasks 2, 3, 6, 7, 8 are mutually independent and may run in parallel.
-- Task 4 is independent but Task 5 needs both 3 and 4.
-- Task 9 needs only Task 1; Tasks 10–13 are strictly sequential after 9, since each extends
-  `PluginProcessor`.
-- Task 14 is last.
+Execute strictly in numerical order. Several tasks are *logically* independent, but Tasks 2, 3,
+5, 6, 7, 9 all edit `CMakeLists.txt` and Tasks 11–14 all extend `PluginProcessor`, so concurrent
+implementers would conflict. The ordering constraints that genuinely matter:
 
-Each of Tasks 2–8 ends by re-rendering the same CLI sequence and comparing against the previous
+- Task 1 first: a clean configure unblocks everything else.
+- Task 5 consumes `renderAudioFloat` and `Int16Scale`, so it needs Tasks 3 and 4.
+- Task 9 must precede Task 11, whose `~EngineVoice()` deletes the simulator.
+- Task 15 is last.
+
+Each of Tasks 2–9 ends by re-rendering the same CLI sequence and comparing against the previous
 task's output, so a core regression is caught by the task that caused it rather than at the end.
+The reference render is created in Task 2 Step 1 as `/tmp/conv-before.wav`, and every later task
+compares against `/tmp/conv-after.wav`.
 
 ---
 
@@ -868,7 +873,7 @@ arbitrary host sample rates is three hardcoded literals in `Simulator::initializ
 
 **Interfaces:**
 - Consumes: nothing.
-- Produces: `void Simulator::setAudioSampleRate(double)`, `double Simulator::getAudioSampleRate() const`, `void Simulator::setAudioBufferSize(int)`. Both default to 44100 so existing callers are unchanged. **Must be called before `loadSimulation()`**, which is what invokes `initializeSynthesizer()`. Task 10 calls these.
+- Produces: `void Simulator::setAudioSampleRate(double)`, `double Simulator::getAudioSampleRate() const`, `void Simulator::setAudioBufferSize(int)`. Both default to 44100 so existing callers are unchanged. **Must be called before `loadSimulation()`**, which is what invokes `initializeSynthesizer()`. Task 11 calls these.
 
 - [ ] **Step 1: Write the failing test**
 
@@ -1002,7 +1007,7 @@ directly. This supersedes the `plugin/source/SynthTap.{h,cpp}` row in the File S
 - Produces:
   - `int Synthesizer::renderAudioSync(int maxSamples, float *out)` — non-blocking; renders up to `maxSamples` normalized (±1.0) floats into `out`; returns the count written.
   - `headless::SynthTap` with `void initialize(Synthesizer *synth, int maxBlockSize)`, `void render(int samples)`, `int drain(float *out, int samples)`, `int available() const`, `void reset()`.
-  - Task 11 calls `render(n)` then `drain(out, n)`.
+  - Task 12 calls `render(n)` then `drain(out, n)`.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -1411,7 +1416,7 @@ stereo IR is convolved as interleaved garbage at twice the length.
 
 **Interfaces:**
 - Consumes: existing `headless::WavData { int sampleRate; int channelCount; std::vector<int16_t> samples; }` and `bool headless::readWavPcm16(const std::string &, WavData *)`.
-- Produces: `bool headless::extractChannel(const WavData &in, int channel, std::vector<int16_t> *out)` — returns false if `channel` is out of range. `readWavPcm16` keeps returning interleaved samples (honest about the file); deinterleaving is the caller's explicit step. Task 10 calls both.
+- Produces: `bool headless::extractChannel(const WavData &in, int channel, std::vector<int16_t> *out)` — returns false if `channel` is out of range. `readWavPcm16` keeps returning interleaved samples (honest about the file); deinterleaving is the caller's explicit step. Task 11 calls both.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -1720,7 +1725,7 @@ against the declaring `.mr` file's parent path, so they follow the asset root au
   - `void setErrorLogPath(const std::string &path)` — where `compile()` writes diagnostics. Default keeps `"error_log.log"`.
   - `static void resetOutput()` — clears the `s_output` singleton so a failed compile cannot return a stale engine.
   - `static std::mutex &compileMutex()` — process-wide lock every caller must hold across `initialize()`/`compile()`/`execute()`/`destroy()`.
-  - Task 10 uses all four.
+  - Task 11 uses all four.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -1959,7 +1964,7 @@ without JUCE.
   - `void noteOn(int midiNote, float velocity = 1.0f)` — velocity in [0,1]; the existing single-argument call sites keep compiling
   - `void setGlideSeconds(double)`, `void setRevLimitRpm(double)`, `void setPitchBendSemitones(double)`, `void setVelocityToThrottleDepth(double)`
   - `double glidedRpm() const`, `double targetRpm() const` (unchanged meaning), `double throttle() const` (now velocity-scaled)
-  - Task 11 calls all of these.
+  - Task 12 calls all of these.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -2352,7 +2357,231 @@ git commit -m "feat: glide, velocity, pitch bend and runtime rev limit in RevCon
 
 ---
 
-### Task 9: Plugin build skeleton — JUCE via FetchContent, builds and loads
+### Task 9: Fix Simulator teardown so a plugin can free a voice
+
+`~Simulator()` asserts `m_system == nullptr` and `m_dynoTorqueSamples == nullptr`, which is why
+Phase 1's CLI deliberately skips `delete simulator`. Reading the actual teardown shows the bug is
+narrower — and worse — than that workaround implies:
+
+- `PistonEngineSimulator::destroy()` **does** free and null `m_system` correctly.
+- But it **never calls `Simulator::destroy()`**, so `Synthesizer::destroy()` never runs and
+  `m_dynoTorqueSamples` is never freed. The leaked Synthesizer is the expensive part: per exhaust
+  channel it holds a `2 × taps` shift register and a `taps` impulse response (up to 10,000 floats
+  each), plus input and audio ring buffers.
+- That unfreed `m_dynoTorqueSamples` is the sole remaining assert blocking `delete simulator`.
+
+A CLI that exits can ignore this. A plugin that reloads patches all session cannot: every load
+would leak a Synthesizer. Fixing it lets Task 11's `EngineVoice` destructor simply
+`delete m_simulator`, and lets the CLI drop its workaround.
+
+**Files:**
+- Modify: `src/simulator.cpp` (`Simulator::destroy()`)
+- Modify: `src/piston_engine_simulator.cpp` (`PistonEngineSimulator::destroy()`)
+- Modify: `tools/headless/main.cpp` (remove the `delete simulator` workaround)
+- Create: `test/simulator_teardown_tests.cpp`
+- Modify: `CMakeLists.txt` (add the test to `engine-sim-test`)
+
+**Interfaces:**
+- Consumes: nothing.
+- Produces: `Simulator::releaseSimulation()` followed by `delete simulator` is safe and leak-free. Task 11's `~EngineVoice()` relies on this.
+
+- [ ] **Step 1: Write the failing test**
+
+Create `test/simulator_teardown_tests.cpp`:
+
+```cpp
+#include <gtest/gtest.h>
+
+#include "../include/piston_engine_simulator.h"
+#include "../include/simulator.h"
+
+// These tests construct a Simulator without a loaded engine, which is enough to
+// exercise the allocation done by initialize() and the teardown done by
+// destroy(). A full engine needs the script compiler, which is covered
+// elsewhere; the leak and the assert both live in this path.
+
+TEST(SimulatorTeardownTests, DestroyClearsTheFieldsTheDestructorAsserts) {
+    // ~Simulator() asserts both of these are null. Nothing used to null
+    // m_dynoTorqueSamples, so `delete simulator` always aborted -- which is why
+    // the Phase 1 CLI leaked its simulator on purpose.
+    PistonEngineSimulator *simulator = new PistonEngineSimulator;
+
+    Simulator::Parameters params;
+    params.systemType = Simulator::SystemType::NsvOptimized;
+    simulator->initialize(params);
+
+    ASSERT_NE(simulator->getSystem(), nullptr);
+
+    simulator->destroy();
+
+    EXPECT_EQ(simulator->getSystem(), nullptr)
+        << "m_system must be null after destroy()";
+
+    // If either assert is still unsatisfied this delete aborts the test binary,
+    // which is exactly the failure we are fixing.
+    delete simulator;
+}
+
+TEST(SimulatorTeardownTests, ReleaseSimulationThenDeleteIsSafe) {
+    // The sequence a plugin actually uses when retiring a voice.
+    PistonEngineSimulator *simulator = new PistonEngineSimulator;
+
+    Simulator::Parameters params;
+    params.systemType = Simulator::SystemType::NsvOptimized;
+    simulator->initialize(params);
+
+    simulator->releaseSimulation();
+    delete simulator;
+}
+
+TEST(SimulatorTeardownTests, DestroyIsIdempotent) {
+    // releaseSimulation() already calls destroy(); a destructor or an explicit
+    // second call must not double-free.
+    PistonEngineSimulator *simulator = new PistonEngineSimulator;
+
+    Simulator::Parameters params;
+    params.systemType = Simulator::SystemType::NsvOptimized;
+    simulator->initialize(params);
+
+    simulator->destroy();
+    simulator->destroy();
+    simulator->destroy();
+
+    delete simulator;
+}
+
+TEST(SimulatorTeardownTests, RepeatedLoadAndTeardownDoesNotGrowUnbounded) {
+    // Stands in for a plugin session that loads many patches. This does not
+    // measure memory -- it asserts the cycle completes without aborting, which
+    // is the regression that matters. Run under a leak checker for the rest.
+    for (int i = 0; i < 25; ++i) {
+        PistonEngineSimulator *simulator = new PistonEngineSimulator;
+
+        Simulator::Parameters params;
+        params.systemType = Simulator::SystemType::NsvOptimized;
+        simulator->initialize(params);
+        simulator->releaseSimulation();
+
+        delete simulator;
+    }
+}
+
+TEST(SimulatorTeardownTests, GenericSystemTypeTearsDownToo) {
+    PistonEngineSimulator *simulator = new PistonEngineSimulator;
+
+    Simulator::Parameters params;
+    params.systemType = Simulator::SystemType::Generic;
+    simulator->initialize(params);
+    simulator->destroy();
+
+    EXPECT_EQ(simulator->getSystem(), nullptr);
+    delete simulator;
+}
+```
+
+- [ ] **Step 2: Register the test and run it to verify it fails**
+
+In `CMakeLists.txt`, add to `add_executable(engine-sim-test ...)`:
+
+```cmake
+    test/simulator_teardown_tests.cpp
+```
+
+```bash
+cmake -B build-release && cmake --build build-release --target engine-sim-test -j
+ctest --test-dir build-release -R 'SimulatorTeardown' --output-on-failure 2>&1 | tail -20
+```
+
+Expected: the tests **abort** on the `assert(m_dynoTorqueSamples == nullptr)` in `~Simulator()`.
+An assertion failure that kills the test binary is the expected starting state — note which
+tests reported before the abort, because a hard abort can mask later tests in the same binary.
+
+- [ ] **Step 3: Free the dyno torque samples in `Simulator::destroy()`**
+
+In `src/simulator.cpp`, replace `Simulator::destroy()`:
+
+```cpp
+void Simulator::destroy() {
+    m_synthesizer.destroy();
+
+    // Allocated in initialize(); nothing used to free it, so ~Simulator()'s
+    // assert(m_dynoTorqueSamples == nullptr) could never be satisfied and
+    // `delete simulator` always aborted. Guarded and nulled so a second
+    // destroy() -- releaseSimulation() calls this too -- cannot double-free.
+    delete[] m_dynoTorqueSamples;
+    m_dynoTorqueSamples = nullptr;
+    m_lastDynoTorqueSample = 0;
+}
+```
+
+- [ ] **Step 4: Make the subclass call the base**
+
+`PistonEngineSimulator::destroy()` overrides `Simulator::destroy()` and never chains to it, so
+the Synthesizer was never destroyed. In `src/piston_engine_simulator.cpp`, at the **end** of
+`PistonEngineSimulator::destroy()`, after `m_delayFilters = nullptr;`:
+
+```cpp
+    // Chain to the base: this override previously replaced Simulator::destroy()
+    // entirely, so Synthesizer::destroy() never ran and every simulator leaked
+    // its audio buffers, filters and impulse-response arrays -- up to 10,000
+    // floats per exhaust channel, twice over for the shift register.
+    Simulator::destroy();
+```
+
+Do not remove anything already in that function — it correctly frees `m_system` and the
+constraint arrays.
+
+- [ ] **Step 5: Run the tests to verify they pass**
+
+```bash
+cmake --build build-release --target engine-sim-test -j
+ctest --test-dir build-release -R 'SimulatorTeardown' --output-on-failure 2>&1 | tail -10
+```
+
+Expected: all five `SimulatorTeardownTests` PASS with no aborts.
+
+- [ ] **Step 6: Drop the CLI workaround**
+
+In `tools/headless/main.cpp`, replace the `simulator->releaseSimulation();` line and the long
+comment that follows it (explaining why `delete simulator` was skipped) with:
+
+```cpp
+    simulator->releaseSimulation();
+    delete simulator;
+```
+
+- [ ] **Step 7: Verify the CLI still renders identically and commit**
+
+```bash
+cmake --build build-release --target engine-sim-cli -j
+./build-release/engine-sim-cli assets/main.mr "45:2.0,52:2.0,57:2.0" /tmp/teardown-after.wav | tail -4
+echo "cli exit status: $?"
+cmp /tmp/conv-after.wav /tmp/teardown-after.wav && echo "IDENTICAL" || echo "DIFFERS -- investigate"
+```
+
+Expected: exit status 0 (no abort from the destructor), the same three notes at 0.00% error, and
+`IDENTICAL`.
+
+Optionally confirm the leak is actually gone:
+
+```bash
+leaks --atExit -- ./build-release/engine-sim-cli assets/main.mr "45:1.0" /tmp/leakcheck.wav 2>&1 | grep -E "leaks for|total leaked" | tail -3
+```
+
+Expected: substantially fewer leaked bytes than before the fix. Some leaks remain — the script
+compiler's node graph and piranha's allocator are out of scope for this task — so do not chase
+zero.
+
+```bash
+ctest --test-dir build-release -E '^(GasSystemTests\.PressureEquilibriumMaxFlow|GasSystemTests\.PressureEquilibriumMaxFlowInfinite|GasSystemTests\.PressureEquilibriumMaxFlowInfiniteOverpressure|FunctionTests\.FunctionGaussianTest|SynthesizerTests\.SynthesizerSystemTestSingleThread|SynthesizerTests\.SynthesizerSystemTest)$' --output-on-failure | tail -3
+git add src/simulator.cpp src/piston_engine_simulator.cpp tools/headless/main.cpp \
+    test/simulator_teardown_tests.cpp CMakeLists.txt
+git commit -m "fix: free the synthesizer and dyno samples on simulator teardown"
+```
+
+---
+
+### Task 10: Plugin build skeleton — JUCE via FetchContent, builds and loads
 
 Gets an empty-but-valid instrument plugin building and passing `pluginval` before any engine
 code is wired in, so that later tasks debug audio rather than build systems.
@@ -2365,7 +2594,7 @@ code is wired in, so that later tasks debug audio rather than build systems.
 
 **Interfaces:**
 - Consumes: the `engine-sim`, `engine-sim-headless`, and `engine-sim-script-interpreter` targets.
-- Produces: CMake option `BUILD_PLUGIN` (BOOL, default OFF); target `EngineSimVST` producing AU, VST3 and Standalone; class `EngineSimAudioProcessor : public juce::AudioProcessor`. Tasks 10–12 extend this class.
+- Produces: CMake option `BUILD_PLUGIN` (BOOL, default OFF); target `EngineSimVST` producing AU, VST3 and Standalone; class `EngineSimAudioProcessor : public juce::AudioProcessor`. Tasks 11–12 extend this class.
 
 - [ ] **Step 1: Pin a concrete JUCE version**
 
@@ -2597,7 +2826,7 @@ git commit -m "build: JUCE plugin skeleton with AU/VST3/Standalone targets"
 
 ---
 
-### Task 10: EngineLoader — off-thread compile, crank to idle, atomic publish
+### Task 11: EngineLoader — off-thread compile, crank to idle, atomic publish
 
 Compiling a `.mr` takes ~1 s and cranking to idle takes 1–2 s of simulated time. Neither may
 happen on the audio thread. This task builds the voice off-thread and hands it over by an atomic
@@ -2614,7 +2843,7 @@ ready.
 - Produces:
   - `EngineVoice` with `bool load(const juce::File &script, const juce::File &assetRoot, double sampleRate, int maxBlockSize, juce::String *error)`, `void crankToIdle(double seconds)`, `headless::RevController &controller()`, `Simulator *simulator()`, `Engine *engine()`, `headless::SynthTap &tap()`, `double revLimitRpm() const`, `int cylinderCount() const`.
   - `EngineLoader` with `void start(const juce::File &script, const juce::File &assetRoot, double sampleRate, int maxBlockSize)`, `std::unique_ptr<EngineVoice> takeReadyVoice()`, `bool isLoading() const`, `juce::String lastError() const`.
-  - Task 11 calls `takeReadyVoice()` from `processBlock` and the voice accessors.
+  - Task 12 calls `takeReadyVoice()` from `processBlock` and the voice accessors.
 
 - [ ] **Step 1: Write EngineVoice**
 
@@ -2693,12 +2922,13 @@ EngineVoice::EngineVoice() = default;
 
 EngineVoice::~EngineVoice() {
     if (m_simulator != nullptr) {
+        // Safe to delete because Task 9 made destroy() chain to
+        // Simulator::destroy() and free m_dynoTorqueSamples. Before that fix
+        // this aborted on an assert, which is why Phase 1's CLI leaked its
+        // simulator on purpose. A plugin reloads patches all session, so the
+        // leak was not survivable here.
         m_simulator->releaseSimulation();
-        // Deliberately not `delete m_simulator`: ~Simulator() asserts that
-        // m_system and m_dynoTorqueSamples are null, but releaseSimulation()
-        // never clears either -- a pre-existing core bug also documented in
-        // tools/headless/main.cpp. Leaking one simulator per patch load is
-        // wrong but bounded; tripping an assert would take the host down.
+        delete m_simulator;
         m_simulator = nullptr;
     }
 
@@ -2996,10 +3226,10 @@ git commit -m "feat: off-thread engine loader with atomic voice hand-off"
 
 ---
 
-### Task 11: Parameters
+### Task 12: Parameters
 
 All five automatable parameters in one place, exposed through an
-`AudioProcessorValueTreeState` so Task 13 gets state save/load almost for free and Phase 3's UI
+`AudioProcessorValueTreeState` so Task 14 gets state save/load almost for free and Phase 3's UI
 has something to bind to.
 
 **Files:**
@@ -3009,7 +3239,7 @@ has something to bind to.
 
 **Interfaces:**
 - Consumes: nothing.
-- Produces: namespace `params` with `juce::AudioProcessorValueTreeState::ParameterLayout createLayout()` and the ID constants `glide`, `revLimit`, `velocityDepth`, `bendRange`, `outputGain`. `EngineSimAudioProcessor::apvts` is a public member. Task 12 reads the raw parameter pointers; Task 13 serializes `apvts.state`.
+- Produces: namespace `params` with `juce::AudioProcessorValueTreeState::ParameterLayout createLayout()` and the ID constants `glide`, `revLimit`, `velocityDepth`, `bendRange`, `outputGain`. `EngineSimAudioProcessor::apvts` is a public member. Task 13 reads the raw parameter pointers; Task 14 serializes `apvts.state`.
 
 - [ ] **Step 1: Write Parameters.h**
 
@@ -3039,7 +3269,7 @@ inline juce::AudioProcessorValueTreeState::ParameterLayout createLayout() {
         juce::NormalisableRange<float>(0.0f, 500.0f, 1.0f), 0.0f,
         juce::AudioParameterFloatAttributes().withLabel("ms")));
 
-    // Note cap. Defaults to 7000 but Task 13 resets it to the loaded engine's
+    // Note cap. Defaults to 7000 but Task 14 resets it to the loaded engine's
     // own rev_limit, since that is the value that keeps pitch intact.
     p.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID { revLimit, 1 }, "Rev Limit",
@@ -3127,7 +3357,7 @@ git commit -m "feat: plugin parameters for glide, rev limit, velocity, bend and 
 
 ---
 
-### Task 12: processBlock — voice swap, sample-accurate MIDI, CPU safety valve
+### Task 13: processBlock — voice swap, sample-accurate MIDI, CPU safety valve
 
 The heart of the plugin. Physics runs synchronously here, MIDI is applied at exact sample
 offsets by splitting the block, and a self-measuring safety valve degrades physics granularity
@@ -3144,7 +3374,7 @@ rather than dropping audio.
 - Modify: `plugin/source/PluginProcessor.h`, `plugin/source/PluginProcessor.cpp`
 
 **Interfaces:**
-- Consumes: `EngineVoice`, `EngineLoader` (Task 10); the cached parameter pointers (Task 11); `headless::RevController::setGlideSeconds` / `setRevLimitRpm` / `setPitchBendSemitones` / `setVelocityToThrottleDepth` / `glidedRpm` (Task 8); `SynthTap::render` / `drain` (Task 5).
+- Consumes: `EngineVoice`, `EngineLoader` (Task 11); the cached parameter pointers (Task 12); `headless::RevController::setGlideSeconds` / `setRevLimitRpm` / `setPitchBendSemitones` / `setVelocityToThrottleDepth` / `glidedRpm` (Task 8); `SynthTap::render` / `drain` (Task 5).
 - Produces: a working instrument. `double currentQualityScale() const` is exposed read-only for Phase 3's UI.
 
 - [ ] **Step 1: Declare the new members**
@@ -3187,7 +3417,7 @@ void EngineSimAudioProcessor::prepareToPlay(
     m_monoScratch.assign((size_t)juce::jmax(1, maximumExpectedSamplesPerBlock), 0.0f);
 
     // The engine was built for a specific sample rate, so a rate change means a
-    // reload. Task 13 stores the script path; until then there may be no voice.
+    // reload. Task 14 stores the script path; until then there may be no voice.
     m_voice.reset();
     m_qualityScale.store(1.0);
     m_appliedSimFrequency = 0;
@@ -3346,7 +3576,7 @@ pluginval --strictness-level 5 --validate-in-process --validate "$VST3" 2>&1 | t
 ```
 
 Expected: `ALL TESTS PASSED`. With no `.mr` loaded there is still no voice, so pluginval sees a
-silent-but-valid instrument. Task 13 gives it something to play.
+silent-but-valid instrument. Task 14 gives it something to play.
 
 - [ ] **Step 4: Commit**
 
@@ -3357,7 +3587,7 @@ git commit -m "feat: synchronous physics in processBlock with sample-accurate MI
 
 ---
 
-### Task 13: Patch loading, state save/load, and reload
+### Task 14: Patch loading, state save/load, and reload
 
 Makes the plugin actually play something. The `.mr` file path is plugin state rather than an
 automatable parameter, and re-pointing at a file (including the same one) triggers a reload.
@@ -3366,7 +3596,7 @@ automatable parameter, and re-pointing at a file (including the same one) trigge
 - Modify: `plugin/source/PluginProcessor.h`, `plugin/source/PluginProcessor.cpp`
 
 **Interfaces:**
-- Consumes: `EngineLoader::start` (Task 10); `apvts` (Task 11).
+- Consumes: `EngineLoader::start` (Task 11); `apvts` (Task 12).
 - Produces: `void loadScript(const juce::File &)`, `juce::File currentScript() const`, `juce::String loadError() const`, `void setAssetRoot(const juce::File &)`, `juce::File assetRoot() const`. Phase 3's UI calls `loadScript` from a file chooser.
 
 - [ ] **Step 1: Declare the members**
@@ -3532,7 +3762,7 @@ git commit -m "feat: .mr patch loading, hot reload and plugin state persistence"
 
 ---
 
-### Task 14: End-to-end validation and documentation
+### Task 15: End-to-end validation and documentation
 
 Confirms the projections from the feasibility gate hold in a real host, and records how to build
 and run everything.
@@ -3663,12 +3893,12 @@ git commit -m "docs: plugin build, validation and CPU guidance; close the Phase 
 ## Self-review notes
 
 **Spec coverage.** Every design-spec section maps to a task: repo layout + JUCE FetchContent →
-Task 9; the six core changes → Tasks 2 (convolution), 3 (float output), 4 (sample rate), 5
+Task 10; the six core changes → Tasks 2 (convolution), 3 (float output), 4 (sample rate), 5
 (lock-free path), 7 (asset root + error log); `processBlock` data flow + sub-block MIDI + safety
-valve → Task 12; `SynthTap` FIFO and the latency-servo interaction → Task 5; engine start and
-patch loading → Tasks 10 and 13; the five parameters → Task 11; glide → Task 8; all four
+valve → Task 13; `SynthTap` FIFO and the latency-servo interaction → Task 5; engine start and
+patch loading → Tasks 11 and 13; the five parameters → Task 12; glide → Task 8; all four
 folded-in Phase 1 deferred items → Tasks 1 (piranha patch), 6 (extensible WAV + multi-channel
-IR), 10 (cranking timeout as a load error); testing → each task's own steps plus Task 14.
+IR), 11 (cranking timeout as a load error); testing → each task's own steps plus Task 15.
 
 **Beyond the spec.** Task 7 also handles the `Compiler::s_output` singleton, discovered while
 reading the code for this plan: it is process-wide, `destroy()` never resets it, and a failed
@@ -3679,14 +3909,14 @@ upstream test failures pass — handled explicitly in Task 2 Step 8 rather than 
 **Type consistency.** `renderAudioFloat` returns int16-scaled float and `renderAudioSync`
 returns normalized float; the `Int16Scale` constant is defined in Task 3 and consumed in Task 5,
 and the "divide exactly once" rule is stated in both. `targetRpm()` keeps its Phase 1 meaning
-throughout while `glidedRpm()` is the new slew-limited value — Task 8 defines both and Task 12
+throughout while `glidedRpm()` is the new slew-limited value — Task 8 defines both and Task 13
 uses `glidedRpm()` for the dyno. `SynthTap::initialize/render/drain/available/reset` as declared
-in Task 5 match the calls in Tasks 10 and 12. `EngineVoice::load` and `EngineLoader::start`
-signatures match between Tasks 10, 12 and 13. `params::` ID constants defined in Task 11 are used
-in Tasks 12 and 13.
+in Task 5 match the calls in Tasks 11 and 12. `EngineVoice::load` and `EngineLoader::start`
+signatures match between Tasks 11, 12 and 13. `params::` ID constants defined in Task 12 are used
+in Tasks 13 and 13.
 
 **Known risks carried from the spec.** The two most likely to bite: `SynthTap`'s FIFO capacity
 versus the latency servo's overshoot (Task 5 Step 5 says what to do if a short block appears),
-and whether real host CPU matches the CLI projection (Task 14 Step 3 measures it; the safety
-valve is the contingency). Task 12 destroys the retiring voice on the audio thread, which frees
+and whether real host CPU matches the CLI projection (Task 15 Step 3 measures it; the safety
+valve is the contingency). Task 13 destroys the retiring voice on the audio thread, which frees
 memory — acceptable at once per patch load, with the fix noted inline if it ever glitches.
