@@ -99,7 +99,7 @@ void RevController::update(double measuredRpm, double dt) {
 double RevController::targetRpm() const {
     if (m_state == State::Playing && !m_heldNotes.empty()) {
         const double rpm = noteToRpm(m_heldNotes.back(), m_config.cylinderCount);
-        return std::clamp(rpm, m_config.idleRpm, m_config.revLimitRpm);
+        return std::clamp(rpm, m_config.idleRpm, std::max(m_config.revLimitRpm, m_config.idleRpm));
     }
 
     return m_config.idleRpm;

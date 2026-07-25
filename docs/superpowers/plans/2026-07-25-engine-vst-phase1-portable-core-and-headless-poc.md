@@ -1,5 +1,11 @@
 # Engine-Sim VST — Phase 1: Portable Core + Headless MIDI-to-Rev Proof of Concept
 
+> **Amendment note:** executed with amendments — 6 pre-existing upstream test failures
+> excluded from the gate (see `docs/building-macos.md`), a `brew install boost` prerequisite
+> added for Piranha, and two CLI-local deviations in `tools/headless/main.cpp` (identity-IR
+> fallback on IR-load failure; `delete simulator` removed to avoid a pre-existing
+> `~Simulator()` assert, see task-5-report.md).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Make the engine-sim simulation core build and pass tests on macOS, then build a headless CLI instrument that plays a MIDI-note sequence by driving the simulated engine's RPM (capped at the engine's rev limit) and renders the result to a WAV file — proving the VST concept end-to-end before any plugin code exists.

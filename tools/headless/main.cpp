@@ -120,7 +120,8 @@ int main(int argc, char **argv) {
             // SynthesizerTests segfault). Never leave a channel's filter
             // uninitialized -- fall back to an identity impulse response.
             const int16_t identity[1] = { 32767 };
-            simulator->synthesizer().initializeImpulseResponse(identity, 1, 1.0f, i);
+            simulator->synthesizer().initializeImpulseResponse(
+                identity, 1, (float)response->getVolume(), i);
             continue;
         }
         simulator->synthesizer().initializeImpulseResponse(
