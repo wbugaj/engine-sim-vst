@@ -51,4 +51,35 @@ if (PIRANHA_ENABLED)
     set_property(TARGET piranha PROPERTY FOLDER "piranha")
     set_property(TARGET piranha_test PROPERTY FOLDER "piranha")
     set_property(TARGET piranha_reference_compiler PROPERTY FOLDER "piranha")
+
+    if (APPLE)
+        # piranha (vendored submodule, pinned commit) has
+        # src/standard_allocator.cpp include the Linux/Windows-only header
+        # <malloc.h>, which the macOS SDK does not provide. That translation
+        # unit does not use any symbol from it (malloc()/free() call sites
+        # elsewhere in piranha already compile fine, getting the
+        # declarations transitively via <cstdlib>), so satisfy the
+        # #include with an empty PATH-shimmed compatibility header placed
+        # ahead of the system include path, instead of editing the pinned
+        # submodule source. See compat/macos-malloc-shim/malloc.h.
+        target_include_directories(piranha BEFORE PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/compat/macos-malloc-shim)
+    endif (APPLE)
+
+    if (NOT MSVC)
+        # piranha (vendored submodule, pinned commit) uses the MSVC-only
+        # `__int64` extended integer type in include/memory_management.h
+        # (a public header, transitively included by every consumer of
+        # piranha.h, including engine-sim-script-interpreter) without a
+        # portability guard. `__int64` is not a language keyword -- just an
+        # MSVC-specific spelling for a 64-bit integer -- so defining it as a
+        # compiler macro equal to `long long` (64-bit on every platform this
+        # build targets, identical width/semantics to MSVC's __int64) lets
+        # the existing `typedef unsigned __int64 mem_size;` and the
+        # CHECK_ALIGNMENT macro's `(unsigned __int64)` cast compile
+        # unchanged, without editing the pinned submodule source. PUBLIC so
+        # it propagates to engine-sim-script-interpreter, which links
+        # against piranha and re-includes the same header.
+        target_compile_definitions(piranha PUBLIC "__int64=long long")
+    endif (NOT MSVC)
 endif (PIRANHA_ENABLED)
