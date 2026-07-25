@@ -28,24 +28,12 @@ git submodule update --init dependencies/submodules/simple-2d-constraint-solver 
     dependencies/submodules/csv-io dependencies/submodules/piranha
 ```
 
-## 2. Apply the piranha/Boost compatibility patch
+The piranha Boost compatibility patch is applied automatically at CMake configure time
+(see `dependencies/submodules/CMakeLists.txt`), including after any `git submodule update`
+that resets the submodule's working tree. `dependencies/patches/README.md` explains why the
+patch exists.
 
-The pinned `piranha` commit calls `boost::filesystem::path::is_complete()`,
-which Boost removed in 1.71 (2019); Homebrew ships a much newer Boost. This
-is fixed by a patch that is **not** applied automatically (the submodule pin
-is intentionally not bumped). From the repo root:
-
-```bash
-git -C dependencies/submodules/piranha apply ../../patches/piranha-boost-modern.patch
-```
-
-**This must be re-applied after any `git submodule update` or checkout that
-resets `dependencies/submodules/piranha`**, since the fix lives only in the
-submodule's working tree, not in its committed history. See
-`dependencies/patches/README.md` for full details on why this patch exists
-and when it's a no-op (older Boost < 1.71 doesn't need it).
-
-## 3. Configure
+## 2. Configure
 
 ```bash
 cmake -B build -DBUILD_APP=OFF -DPIRANHA_ENABLED=ON -DDISCORD_ENABLED=OFF -DDTV=OFF \
@@ -57,7 +45,7 @@ The explicit `BISON_EXECUTABLE`/`FLEX_EXECUTABLE` overrides are required
 because Homebrew's flex/bison are keg-only and not on `PATH` by default; CMake
 would otherwise pick up the outdated flex/bison that ship with macOS.
 
-## 4. Build
+## 3. Build
 
 ```bash
 cmake --build build --target engine-sim engine-sim-test engine-sim-script-interpreter engine-sim-cli -j

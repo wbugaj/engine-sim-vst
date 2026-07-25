@@ -46,6 +46,50 @@ if (DTV)
 endif (DTV)
 
 if (PIRANHA_ENABLED)
+    # piranha (vendored submodule, pinned commit) calls
+    # boost::filesystem::path::is_complete() in src/path.cpp, which Boost
+    # removed in 1.71 (2019); Homebrew ships a much newer Boost. The fix lives
+    # in dependencies/patches/ rather than in the submodule's history because
+    # the submodule pin is deliberately not bumped -- which means it has to be
+    # re-applied after every `git submodule update` that resets the working
+    # tree. Doing it here makes a fresh configure self-sufficient.
+    #
+    # `git apply --reverse --check` succeeding means the patch is ALREADY
+    # applied, so this is a no-op on repeat configures. It also no-ops on
+    # Boost < 1.71, where the unpatched source is correct and `--check` on the
+    # forward direction still succeeds -- applying it there is harmless because
+    # is_absolute() exists in both.
+    find_package(Git QUIET)
+    if (GIT_FOUND)
+        set(ES_PIRANHA_PATCH
+            "${CMAKE_SOURCE_DIR}/dependencies/patches/piranha-boost-modern.patch")
+        execute_process(
+            COMMAND "${GIT_EXECUTABLE}" apply --reverse --check "${ES_PIRANHA_PATCH}"
+            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/piranha"
+            RESULT_VARIABLE ES_PIRANHA_PATCH_ALREADY_APPLIED
+            OUTPUT_QUIET ERROR_QUIET)
+        if (NOT ES_PIRANHA_PATCH_ALREADY_APPLIED EQUAL 0)
+            execute_process(
+                COMMAND "${GIT_EXECUTABLE}" apply "${ES_PIRANHA_PATCH}"
+                WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/piranha"
+                RESULT_VARIABLE ES_PIRANHA_PATCH_RESULT
+                ERROR_VARIABLE ES_PIRANHA_PATCH_ERROR)
+            if (NOT ES_PIRANHA_PATCH_RESULT EQUAL 0)
+                message(FATAL_ERROR
+                    "Failed to apply ${ES_PIRANHA_PATCH} to the piranha submodule.\n"
+                    "Is the submodule initialized? Try:\n"
+                    "  git submodule update --init dependencies/submodules/piranha\n"
+                    "git said: ${ES_PIRANHA_PATCH_ERROR}")
+            endif ()
+            message(STATUS "Applied piranha Boost compatibility patch")
+        endif ()
+    else ()
+        message(WARNING
+            "git not found; cannot auto-apply the piranha Boost patch. If the "
+            "build fails on boost::filesystem::path::is_complete(), apply "
+            "dependencies/patches/piranha-boost-modern.patch by hand.")
+    endif ()
+
     add_subdirectory(piranha)
 
     set_property(TARGET piranha PROPERTY FOLDER "piranha")
