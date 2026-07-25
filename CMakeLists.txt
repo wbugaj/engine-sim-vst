@@ -361,5 +361,10 @@ target_link_libraries(engine-sim-test
     engine-sim-headless
 )
 
+if (PIRANHA_ENABLED)
+    target_sources(engine-sim-test PRIVATE test/script_compiler_tests.cpp)
+    target_link_libraries(engine-sim-test engine-sim-script-interpreter)
+endif (PIRANHA_ENABLED)
+
 include(GoogleTest)
 gtest_discover_tests(engine-sim-test)
