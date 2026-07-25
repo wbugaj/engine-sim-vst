@@ -57,6 +57,16 @@ public:
     void setSimulationFrequency(int frequency) { m_simulationFrequency = frequency; }
     int getSimulationFrequency() const { return m_simulationFrequency; }
 
+    // Audio output rate handed to the Synthesizer. Defaults to 44100 so the
+    // CLI and the desktop app are unaffected. A plugin sets this to the host's
+    // rate. MUST be set before loadSimulation(), which is what builds the
+    // Synthesizer.
+    void setAudioSampleRate(double sampleRate) { m_audioSampleRate = sampleRate; }
+    double getAudioSampleRate() const { return m_audioSampleRate; }
+
+    void setAudioBufferSize(int samples) { m_audioBufferSize = samples; }
+    int getAudioBufferSize() const { return m_audioBufferSize; }
+
     double getTimestep() const { return 1.0 / m_simulationFrequency; }
 
     void setTargetSynthesizerLatency(double latency) { m_targetSynthesizerLatency = latency; }
@@ -107,6 +117,9 @@ private:
     double m_physicsProcessingTime;
 
     int m_simulationFrequency;
+
+    double m_audioSampleRate;
+    int m_audioBufferSize;
 
     double m_targetSynthesizerLatency;
     double m_simulationSpeed;

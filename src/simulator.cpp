@@ -18,6 +18,9 @@ Simulator::Simulator() {
     m_filteredEngineSpeed = 0.0;
     m_dynoTorqueSamples = nullptr;
     m_lastDynoTorqueSample = 0;
+
+    m_audioSampleRate = 44100.0;
+    m_audioBufferSize = 44100;
 }
 
 Simulator::~Simulator() {
@@ -203,9 +206,9 @@ double Simulator::getAverageOutputSignal() const {
 
 void Simulator::initializeSynthesizer() {
     Synthesizer::Parameters synthParams;
-    synthParams.audioBufferSize = 44100;
-    synthParams.audioSampleRate = 44100;
-    synthParams.inputBufferSize = 44100;
+    synthParams.audioBufferSize = m_audioBufferSize;
+    synthParams.audioSampleRate = static_cast<float>(m_audioSampleRate);
+    synthParams.inputBufferSize = m_audioBufferSize;
     synthParams.inputChannelCount = m_engine->getExhaustSystemCount();
     synthParams.inputSampleRate = static_cast<float>(getSimulationFrequency());
     m_synthesizer.initialize(synthParams);

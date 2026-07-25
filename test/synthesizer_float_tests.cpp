@@ -133,3 +133,28 @@ TEST(SynthesizerFloatTests, Int16ScaleConstantNormalizesToUnitRange) {
     EXPECT_FLOAT_EQ(Synthesizer::Int16Scale, 32768.0f);
     EXPECT_NEAR(30000.0f / Synthesizer::Int16Scale, 0.9155f, 1E-3);
 }
+
+#include "../include/simulator.h"
+
+namespace {
+    // Concrete test implementation for abstract Simulator
+    class TestSimulator : public Simulator {
+    protected:
+        void writeToSynthesizer() override {}
+    };
+}
+
+TEST(SynthesizerFloatTests, SimulatorDefaultsToFortyFourOneHundred) {
+    // Existing callers -- the CLI and the desktop app -- must see no change.
+    TestSimulator simulator;
+    EXPECT_DOUBLE_EQ(simulator.getAudioSampleRate(), 44100.0);
+}
+
+TEST(SynthesizerFloatTests, SimulatorAcceptsHostSampleRate) {
+    TestSimulator simulator;
+    simulator.setAudioSampleRate(48000.0);
+    EXPECT_DOUBLE_EQ(simulator.getAudioSampleRate(), 48000.0);
+
+    simulator.setAudioSampleRate(96000.0);
+    EXPECT_DOUBLE_EQ(simulator.getAudioSampleRate(), 96000.0);
+}
