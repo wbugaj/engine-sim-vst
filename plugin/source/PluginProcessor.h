@@ -2,6 +2,7 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
+#include "EngineLoader.h"
 #include "Parameters.h"
 
 class EngineSimAudioProcessor : public juce::AudioProcessor {
@@ -39,7 +40,19 @@ public:
 
     juce::AudioProcessorValueTreeState apvts;
 
+    // Read-only view of the safety valve, for Phase 3's UI.
+    double currentQualityScale() const { return m_qualityScale.load(); }
+
 private:
+    // Smallest sub-block worth simulating. A 1-sample sub-block rounds to zero
+    // physics steps, so MIDI events closer together than this are applied at
+    // the next boundary instead.
+    static constexpr int MinSubBlock = 32;
+
+    void renderSubBlock(float *out, int numSamples);
+    void applyControls();
+    void updateQualityScale(double blockSeconds, double elapsedSeconds);
+
     // Cached in the constructor: getRawParameterValue does a string lookup, which
     // must not happen per block.
     std::atomic<float> *m_glide = nullptr;
@@ -50,6 +63,13 @@ private:
 
     double m_hostSampleRate = 44100.0;
     int m_maxBlockSize = 512;
+
+    EngineLoader m_loader;
+    std::unique_ptr<EngineVoice> m_voice;
+
+    std::atomic<double> m_qualityScale { 1.0 };
+    int m_appliedSimFrequency = 0;
+    std::vector<float> m_monoScratch;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(EngineSimAudioProcessor)
 };
