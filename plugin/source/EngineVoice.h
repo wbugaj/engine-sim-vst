@@ -8,11 +8,19 @@
 #include "../../tools/headless/rev_controller.h"
 #include "../../tools/headless/synth_tap.h"
 
+#include <functional>
 #include <memory>
 
 // One engine instance: compiled script, simulator, voice logic and audio tap.
 // Construction is expensive and happens on a background thread (EngineLoader);
 // once loaded, every method here is cheap enough for the audio thread.
+//
+// ~EngineVoice() is NOT audio-thread-safe: it takes
+// es_script::Compiler::compileMutex() and frees the whole Engine/Vehicle/
+// Transmission object graph (per-cylinder and per-crankshaft arrays, exhaust
+// systems, intake ports). A caller retiring a live voice must hand it to
+// EngineLoader::retireVoice() rather than letting a unique_ptr assignment
+// destroy it inline on the audio thread.
 class EngineVoice {
 public:
     EngineVoice();
@@ -29,8 +37,14 @@ public:
         juce::String *error);
 
     // Runs the starter until the engine catches and settles at idle, discarding
-    // the audio. Background thread only.
-    void crankToIdle(double seconds);
+    // the audio. Background thread only. `shouldAbort` is polled once per
+    // simulated (60 Hz) frame so a caller can cut the loop short instead of
+    // running the full `seconds` duration -- EngineLoader needs this so a
+    // stop request is honoured within a frame instead of within `seconds`,
+    // keeping juce::Thread::stopThread()'s timeout from ever being exceeded
+    // in the common case (see EngineLoader.cpp for why exceeding it is
+    // dangerous, not just slow).
+    void crankToIdle(double seconds, const std::function<bool()> &shouldAbort);
 
     headless::RevController &controller() { return m_controller; }
     headless::SynthTap &tap() { return m_tap; }
@@ -45,6 +59,14 @@ private:
     std::unique_ptr<es_script::Compiler> m_compiler;
     Simulator *m_simulator = nullptr;
     Engine *m_engine = nullptr;
+
+    // Plain `new`-allocated by the scripting actions (scripting/include/
+    // actions.h: set_engine()/set_vehicle()/set_transmission()) and never
+    // owned by the compiler or by PistonEngineSimulator -- destroy() there
+    // explicitly disclaims ownership and only nulls its pointers. EngineVoice
+    // is the only owner; ~EngineVoice() must free them.
+    Vehicle *m_vehicle = nullptr;
+    Transmission *m_transmission = nullptr;
 
     headless::RevController m_controller;
     headless::SynthTap m_tap;

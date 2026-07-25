@@ -21,6 +21,7 @@ Simulator::Simulator() {
 
     m_audioSampleRate = 44100.0;
     m_audioBufferSize = 44100;
+    m_synthesizerInitialized = false;
 }
 
 Simulator::~Simulator() {
@@ -225,6 +226,7 @@ Synthesizer::Parameters Simulator::buildSynthesizerParameters(int inputChannelCo
 void Simulator::initializeSynthesizer() {
     Synthesizer::Parameters synthParams = buildSynthesizerParameters(m_engine->getExhaustSystemCount());
     m_synthesizer.initialize(synthParams);
+    m_synthesizerInitialized = true;
 }
 
 void Simulator::simulateStep_() {

@@ -19,6 +19,26 @@ EngineVoice::~EngineVoice() {
         m_simulator = nullptr;
     }
 
+    // Engine/Vehicle/Transmission are plain `new`-allocated by the scripting
+    // actions and never freed by the simulator -- PistonEngineSimulator::
+    // destroy() explicitly disclaims ownership, only nulling its pointers.
+    // Mirrors EngineSimApplication::loadEngine()'s teardown sequence
+    // (src/engine_sim_application.cpp): simulator first, then vehicle and
+    // transmission, then engine->destroy() before deleting the engine itself.
+    // Each is independently null-checked because load() can fail (and return
+    // false) after only some of these were assigned.
+    delete m_vehicle;
+    m_vehicle = nullptr;
+
+    delete m_transmission;
+    m_transmission = nullptr;
+
+    if (m_engine != nullptr) {
+        m_engine->destroy();
+        delete m_engine;
+        m_engine = nullptr;
+    }
+
     if (m_compiler != nullptr) {
         const std::lock_guard<std::mutex> lock(es_script::Compiler::compileMutex());
         m_compiler->destroy();
@@ -52,22 +72,32 @@ bool EngineVoice::load(
     }
 
     es_script::Compiler::Output out = m_compiler->execute();
-    if (out.engine == nullptr || out.vehicle == nullptr
-        || out.transmission == nullptr)
-    {
+
+    // Take ownership of whatever came back -- even if incomplete -- before
+    // checking it. out.engine can be non-null while out.vehicle or
+    // out.transmission is null; returning false without storing a non-null
+    // engine anywhere would leak it, since nothing else owns it. With the
+    // assignment unconditional, the destructor tears down whichever of
+    // these ended up non-null.
+    m_engine = out.engine;
+    m_vehicle = out.vehicle;
+    m_transmission = out.transmission;
+
+    if (m_engine == nullptr || m_vehicle == nullptr || m_transmission == nullptr) {
         *error = "Script produced no engine: " + script.getFileName();
         return false;
     }
 
-    m_engine = out.engine;
-    m_simulator = m_engine->createSimulator(out.vehicle, out.transmission);
+    // The two-argument createSimulator() loads the simulation (and, with it,
+    // builds the Synthesizer) internally, before a caller ever gets a chance
+    // to set the audio rate -- there is no seam to intervene. This
+    // four-argument overload applies sampleRate/(int)sampleRate before
+    // loadSimulation() runs, which is the only place they can still matter.
+    m_simulator = m_engine->createSimulator(
+        m_vehicle, m_transmission, sampleRate, (int)sampleRate);
 
     m_baseSimulationFrequency = (int)m_engine->getSimulationFrequency();
     m_simulator->setSimulationFrequency(m_baseSimulationFrequency);
-
-    // Must precede loadSimulation(), which is what builds the Synthesizer.
-    m_simulator->setAudioSampleRate(sampleRate);
-    m_simulator->setAudioBufferSize((int)sampleRate);
 
     Synthesizer::AudioParameters audioParams =
         m_simulator->synthesizer().getAudioParameters();
@@ -121,13 +151,15 @@ bool EngineVoice::load(
     return true;
 }
 
-void EngineVoice::crankToIdle(double seconds) {
+void EngineVoice::crankToIdle(double seconds, const std::function<bool()> &shouldAbort) {
     if (m_simulator == nullptr || m_engine == nullptr) return;
 
     const double frameDt = 1.0 / 60.0;
     const int frames = (int)(seconds / frameDt);
 
     for (int i = 0; i < frames; ++i) {
+        if (shouldAbort()) return;
+
         m_controller.update(m_engine->getRpm(), frameDt);
 
         m_simulator->m_starterMotor.m_enabled = m_controller.starterEnabled();

@@ -383,10 +383,29 @@ int Engine::getMaxDepth() const {
 }
 
 Simulator *Engine::createSimulator(Vehicle *vehicle, Transmission *transmission) {
+    // Historical defaults preserved exactly for the desktop app and the CLI.
+    return createSimulator(vehicle, transmission, 44100.0, 44100);
+}
+
+Simulator *Engine::createSimulator(
+    Vehicle *vehicle,
+    Transmission *transmission,
+    double audioSampleRate,
+    int audioBufferSize)
+{
     PistonEngineSimulator *simulator = new PistonEngineSimulator;
     Simulator::Parameters simulatorParams;
     simulatorParams.systemType = Simulator::SystemType::NsvOptimized;
     simulator->initialize(simulatorParams);
+
+    // Must precede loadSimulation(): that call chains into
+    // PistonEngineSimulator::loadSimulation() -> initializeSynthesizer(),
+    // which builds the Synthesizer from whatever rate/buffer size are set at
+    // that moment. A caller setting these after createSimulator() returns is
+    // always too late -- there was never a seam for it, which is exactly the
+    // bug this overload exists to close.
+    simulator->setAudioSampleRate(audioSampleRate);
+    simulator->setAudioBufferSize(audioBufferSize);
 
     simulator->loadSimulation(this, vehicle, transmission);
     simulator->setFluidSimulationSteps(8);

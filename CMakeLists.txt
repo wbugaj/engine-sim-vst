@@ -367,8 +367,19 @@ target_link_libraries(engine-sim-test
 )
 
 if (PIRANHA_ENABLED)
-    target_sources(engine-sim-test PRIVATE test/script_compiler_tests.cpp)
+    target_sources(engine-sim-test PRIVATE
+        test/script_compiler_tests.cpp
+        test/engine_create_simulator_tests.cpp)
     target_link_libraries(engine-sim-test engine-sim-script-interpreter)
+
+    # engine_create_simulator_tests.cpp compiles a real shipped .mr asset to
+    # get a real Engine/Vehicle/Transmission -- the bug it guards against
+    # (Engine::createSimulator() discarding the host audio rate) only exists
+    # in that real call sequence, not in the parameter-building helper the
+    # existing TestSimulator seam covers. It needs an absolute path to the
+    # repo root, since ctest's working directory is not the source tree.
+    target_compile_definitions(engine-sim-test PRIVATE
+        ENGINE_SIM_REPO_ROOT="${CMAKE_SOURCE_DIR}")
 endif (PIRANHA_ENABLED)
 
 include(GoogleTest)
