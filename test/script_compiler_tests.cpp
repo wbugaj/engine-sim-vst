@@ -2,6 +2,8 @@
 
 #include "../scripting/include/compiler.h"
 
+#include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <string>
 
@@ -25,6 +27,8 @@ TEST(ScriptCompilerTests, ErrorLogPathIsConfigurable) {
 
     compiler.destroy();
     es_script::Compiler::resetOutput();
+
+    std::remove(logPath.c_str());
 }
 
 TEST(ScriptCompilerTests, ResetOutputClearsTheSingleton) {
@@ -48,36 +52,96 @@ TEST(ScriptCompilerTests, ResetOutputClearsTheSingleton) {
 }
 
 TEST(ScriptCompilerTests, AssetRootResolvesImportsWithoutRelyingOnCwd) {
-    // Build a tiny two-file script tree outside the repo, then compile it from
-    // a CWD that has no relationship to it. This is exactly the situation a
-    // plugin is in.
+    // Build a script tree where the imported file is reachable ONLY through
+    // the search path that setAssetRoot() adds (root + "es/"), and never
+    // through the importing script's own directory. This matters because
+    // piranha's analyze() first tries a path relative to the importing
+    // file's own directory before it ever consults search paths -- a helper
+    // placed next to the importer would resolve regardless of setAssetRoot()
+    // and would prove nothing about the feature under test. Layout:
+    //
+    //   root/sub/lib.mr   <- compiled by absolute path; does `import "helper.mr"`
+    //   root/es/helper.mr <- reachable only via the searchPath(root + "es/")
+    //                        that setAssetRoot() adds
     const std::string root = "/tmp/es-asset-root-test";
-    system(("rm -rf " + root + " && mkdir -p " + root).c_str());
+    const std::string scriptPath = root + "/sub/lib.mr";
+    const std::string withRootLog = "/tmp/es-asset-root-test-with-root.log";
+    const std::string withoutRootLog = "/tmp/es-asset-root-test-without-root.log";
+
+    // A failed setup would otherwise surface as a confusing failure deep in
+    // the assertions below (or, worse, a false pass), so check it directly.
+    ASSERT_EQ(0, std::system(("rm -rf " + root).c_str()));
+    ASSERT_EQ(0, std::system(("mkdir -p " + root + "/sub " + root + "/es").c_str()));
     {
-        std::ofstream lib(root + "/lib.mr");
-        lib << "private import \"nonexistent_to_keep_this_minimal.mr\"\n";
+        std::ofstream lib(scriptPath);
+        ASSERT_TRUE(lib.good());
+        lib << "private import \"helper.mr\"\n";
+    }
+    {
+        std::ofstream helper(root + "/es/helper.mr");
+        ASSERT_TRUE(helper.good());
     }
 
-    std::lock_guard<std::mutex> lock(es_script::Compiler::compileMutex());
+    std::string withRootLogContents;
+    std::string withoutRootLogContents;
 
-    es_script::Compiler compiler;
-    compiler.setAssetRoot(root);
-    compiler.setErrorLogPath("/tmp/es-asset-root-test-log.log");
-    compiler.initialize();
+    {
+        std::lock_guard<std::mutex> lock(es_script::Compiler::compileMutex());
 
-    // The point of this test is that setAssetRoot() replaced the CWD-relative
-    // search paths rather than appending to them: the compiler must look inside
-    // `root`. A missing import still fails the compile, but the failure must be
-    // about the import, not about lib.mr itself being unfindable.
-    const bool compiled = compiler.compile(root + "/lib.mr");
-    EXPECT_FALSE(compiled) << "the deliberately missing import should fail";
+        // Run 1: asset root set. The import must resolve via root + "es/".
+        es_script::Compiler withRoot;
+        withRoot.setAssetRoot(root);
+        withRoot.setErrorLogPath(withRootLog);
+        withRoot.initialize();
+        withRoot.compile(scriptPath);
+        withRoot.destroy();
+        es_script::Compiler::resetOutput();
 
-    std::ifstream log("/tmp/es-asset-root-test-log.log");
-    std::string contents((std::istreambuf_iterator<char>(log)),
-                          std::istreambuf_iterator<char>());
-    EXPECT_EQ(contents.find("Can't find file"), std::string::npos)
-        << "lib.mr itself should have been found; log said:\n" << contents;
+        // Run 2: default (empty) asset root, i.e. the legacy CWD-relative
+        // search paths. Those do not contain this test's helper.mr, so the
+        // import must fail to resolve. This is the differential: identical
+        // script, identical CWD, the only difference is setAssetRoot().
+        es_script::Compiler withoutRoot;
+        withoutRoot.setErrorLogPath(withoutRootLog);
+        withoutRoot.initialize();
+        withoutRoot.compile(scriptPath);
+        withoutRoot.destroy();
+        es_script::Compiler::resetOutput();
+    }
 
-    compiler.destroy();
-    es_script::Compiler::resetOutput();
+    {
+        std::ifstream f(withRootLog);
+        withRootLogContents.assign(std::istreambuf_iterator<char>(f),
+                                    std::istreambuf_iterator<char>());
+    }
+    {
+        std::ifstream f(withoutRootLog);
+        withoutRootLogContents.assign(std::istreambuf_iterator<char>(f),
+                                       std::istreambuf_iterator<char>());
+    }
+
+    // Both runs compile lib.mr by absolute path, so the top-level file is
+    // always found; neither log should report it missing.
+    EXPECT_EQ(withRootLogContents.find("Can't find file"), std::string::npos)
+        << "lib.mr itself should have been found (with root); log said:\n"
+        << withRootLogContents;
+    EXPECT_EQ(withoutRootLogContents.find("Can't find file"), std::string::npos)
+        << "lib.mr itself should have been found (without root); log said:\n"
+        << withoutRootLogContents;
+
+    // The actual behaviour under test: only the run without an asset root
+    // fails to resolve the import. Observed piranha diagnostic text for an
+    // unresolved import is "Could not open file" (see
+    // dependencies/submodules/piranha/src/compilation_error.cpp,
+    // ErrorCode::FileOpenFailed).
+    EXPECT_NE(withoutRootLogContents.find("Could not open file"), std::string::npos)
+        << "expected the legacy-search-path run to fail resolving the import; log:\n"
+        << withoutRootLogContents;
+    EXPECT_EQ(withRootLogContents.find("Could not open file"), std::string::npos)
+        << "setAssetRoot() should have made the import resolvable; log:\n"
+        << withRootLogContents;
+
+    std::remove(withRootLog.c_str());
+    std::remove(withoutRootLog.c_str());
+    std::system(("rm -rf " + root).c_str());
 }
