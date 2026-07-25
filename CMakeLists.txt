@@ -210,6 +210,16 @@ if (PIRANHA_ENABLED)
     target_link_libraries(engine-sim-script-interpreter
         csv-io
         piranha)
+
+    add_executable(engine-sim-cli
+        tools/headless/main.cpp
+    )
+
+    target_link_libraries(engine-sim-cli
+        engine-sim
+        engine-sim-headless
+        engine-sim-script-interpreter
+    )
 endif (PIRANHA_ENABLED)
 
 if (BUILD_APP)
