@@ -15,11 +15,18 @@ namespace {
         p.inputSampleRate = 10000.0f;
         p.audioSampleRate = 44100.0f;
 
-        // Silence both noise sources. renderAudio() calls rand() twice per
-        // sample per channel; with airNoise and inputSampleNoise at zero those
-        // draws no longer influence the output, which is what makes this test
-        // reproducible without touching the global PRNG state.
+        // Silence airNoise. renderAudio() calls rand() twice per sample per
+        // channel; with airNoise at zero, r_mixed = airNoise * r + (1 -
+        // airNoise) collapses to the constant 1, so the air-noise rand()
+        // draw no longer influences the output. That is what makes this
+        // test reproducible without touching the global PRNG state.
         p.initialAudioParameters.airNoise = 0.0f;
+        // inputSampleNoise = 0 is defensive/parity-only here, not
+        // load-bearing: it only reaches JitterFilter::setJitterScale via the
+        // buffer-oriented renderAudio() overload, which these tests never
+        // call, and JitterFilter::m_jitterScale already defaults to 0. Kept
+        // set because later tests exercise the buffer path, where it does
+        // matter.
         p.initialAudioParameters.inputSampleNoise = 0.0f;
         return p;
     }
@@ -100,6 +107,7 @@ TEST(SynthesizerFloatTests, FloatAndIntPathsAgreeWithinQuantization) {
 TEST(SynthesizerFloatTests, OutputIsFiniteAndInInt16Scale) {
     const std::vector<float> f = renderFloats(2048);
 
+    float maxAbs = 0.0f;
     for (size_t i = 0; i < f.size(); ++i) {
         ASSERT_TRUE(std::isfinite(f[i])) << "non-finite output at sample " << i;
         // The AGC targets 30000, so output lives in int16 scale, not +-1.0.
@@ -107,7 +115,17 @@ TEST(SynthesizerFloatTests, OutputIsFiniteAndInInt16Scale) {
         EXPECT_LT(std::abs(f[i]), 1.0e6f) << "at sample " << i;
         EXPECT_EQ(std::fpclassify(f[i]) == FP_SUBNORMAL, false)
             << "denormal output at sample " << i;
+        maxAbs = std::max(maxAbs, std::abs(f[i]));
     }
+
+    // The upper bound alone does not guard the scale contract: a value near
+    // 1.0 (i.e. renderAudioFloat() wrongly normalized to +-1.0 instead of
+    // int16 scale) would sail through "< 1e6" trivially. The input here is
+    // a deterministic sine driven through an identity impulse response with
+    // the AGC targeting 30000, so the peak magnitude should land in the
+    // thousands. This lower bound is what actually catches a
+    // normalized-by-mistake return value.
+    EXPECT_GT(maxAbs, 100.0f);
 }
 
 TEST(SynthesizerFloatTests, Int16ScaleConstantNormalizesToUnitRange) {
