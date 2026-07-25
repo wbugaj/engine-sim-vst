@@ -1,8 +1,12 @@
 # Ignore user's workspace
 workspace/
 
-# Build directory
+# Build directories
 build/
+build-release/
+build-plugin/
+build-debug/
+build-debug-verify/
 
 # clangd cache and code completion files
 .cache
@@ -16,3 +20,6 @@ compile_commands.json
 
 # es_script::Compiler always creates this in the CWD
 /error_log.log
+
+# superpowers subagent-driven-development scratch (ledger, briefs, review packages)
+.superpowers/

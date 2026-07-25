@@ -18,6 +18,10 @@ Simulator::Simulator() {
     m_filteredEngineSpeed = 0.0;
     m_dynoTorqueSamples = nullptr;
     m_lastDynoTorqueSample = 0;
+
+    m_audioSampleRate = 44100.0;
+    m_audioBufferSize = 44100;
+    m_synthesizerInitialized = false;
 }
 
 Simulator::~Simulator() {
@@ -166,6 +170,14 @@ void Simulator::endFrame() {
 
 void Simulator::destroy() {
     m_synthesizer.destroy();
+
+    // Allocated in initialize(); nothing used to free it, so ~Simulator()'s
+    // assert(m_dynoTorqueSamples == nullptr) could never be satisfied and
+    // `delete simulator` always aborted. Guarded and nulled so a second
+    // destroy() -- releaseSimulation() calls this too -- cannot double-free.
+    delete[] m_dynoTorqueSamples;
+    m_dynoTorqueSamples = nullptr;
+    m_lastDynoTorqueSample = 0;
 }
 
 void Simulator::startAudioRenderingThread() {
@@ -201,14 +213,20 @@ double Simulator::getAverageOutputSignal() const {
     return 0.0;
 }
 
-void Simulator::initializeSynthesizer() {
+Synthesizer::Parameters Simulator::buildSynthesizerParameters(int inputChannelCount) const {
     Synthesizer::Parameters synthParams;
-    synthParams.audioBufferSize = 44100;
-    synthParams.audioSampleRate = 44100;
-    synthParams.inputBufferSize = 44100;
-    synthParams.inputChannelCount = m_engine->getExhaustSystemCount();
+    synthParams.audioBufferSize = m_audioBufferSize;
+    synthParams.audioSampleRate = static_cast<float>(m_audioSampleRate);
+    synthParams.inputBufferSize = m_audioBufferSize;
+    synthParams.inputChannelCount = inputChannelCount;
     synthParams.inputSampleRate = static_cast<float>(getSimulationFrequency());
+    return synthParams;
+}
+
+void Simulator::initializeSynthesizer() {
+    Synthesizer::Parameters synthParams = buildSynthesizerParameters(m_engine->getExhaustSystemCount());
     m_synthesizer.initialize(synthParams);
+    m_synthesizerInitialized = true;
 }
 
 void Simulator::simulateStep_() {

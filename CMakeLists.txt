@@ -11,6 +11,10 @@ else ()
 endif ()
 option(BUILD_APP "Build the delta-studio desktop application" ${ENGINE_SIM_BUILD_APP_DEFAULT})
 
+# The JUCE plugin is opt-in: it pulls a large dependency and is not needed to
+# build or test the simulation core.
+option(BUILD_PLUGIN "Build the JUCE audio plugin" OFF)
+
 if (DTV)
     add_compile_definitions(ATG_ENGINE_SIM_VIDEO_CAPTURE)
 endif (DTV)
@@ -158,9 +162,11 @@ target_include_directories(engine-sim
 add_library(engine-sim-headless STATIC
     tools/headless/wav_io.cpp
     tools/headless/rev_controller.cpp
+    tools/headless/synth_tap.cpp
 
     tools/headless/wav_io.h
     tools/headless/rev_controller.h
+    tools/headless/synth_tap.h
 )
 
 if (PIRANHA_ENABLED)
@@ -348,6 +354,10 @@ add_executable(engine-sim-test
     test/synthesizer_tests.cpp
     test/wav_io_tests.cpp
     test/rev_controller_tests.cpp
+    test/convolution_filter_tests.cpp
+    test/synthesizer_float_tests.cpp
+    test/synth_tap_tests.cpp
+    test/simulator_teardown_tests.cpp
 )
 
 target_link_libraries(engine-sim-test
@@ -356,5 +366,25 @@ target_link_libraries(engine-sim-test
     engine-sim-headless
 )
 
+if (PIRANHA_ENABLED)
+    target_sources(engine-sim-test PRIVATE
+        test/script_compiler_tests.cpp
+        test/engine_create_simulator_tests.cpp)
+    target_link_libraries(engine-sim-test engine-sim-script-interpreter)
+
+    # engine_create_simulator_tests.cpp compiles a real shipped .mr asset to
+    # get a real Engine/Vehicle/Transmission -- the bug it guards against
+    # (Engine::createSimulator() discarding the host audio rate) only exists
+    # in that real call sequence, not in the parameter-building helper the
+    # existing TestSimulator seam covers. It needs an absolute path to the
+    # repo root, since ctest's working directory is not the source tree.
+    target_compile_definitions(engine-sim-test PRIVATE
+        ENGINE_SIM_REPO_ROOT="${CMAKE_SOURCE_DIR}")
+endif (PIRANHA_ENABLED)
+
 include(GoogleTest)
 gtest_discover_tests(engine-sim-test)
+
+if (BUILD_PLUGIN)
+    add_subdirectory(plugin)
+endif (BUILD_PLUGIN)

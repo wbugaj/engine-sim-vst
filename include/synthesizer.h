@@ -86,7 +86,29 @@ class Synthesizer {
         void setInputSampleRate(double sampleRate);
         double getInputSampleRate() const { return m_inputSampleRate; }
 
+        // Scale of the internal audio pipeline. The AGC (LevelingFilter) works
+        // in int16 units with a target of 30000, so renderAudioFloat() returns
+        // values in that range, NOT normalized to +-1.0. Divide by this to
+        // normalize; do it exactly once.
+        static constexpr float Int16Scale = 32768.0f;
+
         int16_t renderAudio(int inputOffset);
+
+        // The same sample renderAudio() returns, before rounding and clamping
+        // to int16. In int16 scale -- see Int16Scale.
+        float renderAudioFloat(int inputSample);
+
+        // Non-blocking counterpart to renderAudio(). Renders up to maxSamples
+        // into `out` as NORMALIZED floats (+-1.0, already divided by
+        // Int16Scale) and returns how many it wrote, which is 0 when no input
+        // is available. Takes no lock and never waits, so it is safe on an
+        // audio thread.
+        //
+        // Callers must drive writeInput() / endInputBlock() / renderAudioSync()
+        // from a single thread. NEVER combine this with
+        // startAudioRenderingThread() -- the two would race on m_processed and
+        // on the input ring buffers.
+        int renderAudioSync(int maxSamples, float *out);
 
         double getLevelerGain();
         AudioParameters getAudioParameters();

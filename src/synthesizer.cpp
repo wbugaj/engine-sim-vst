@@ -126,6 +126,15 @@ void Synthesizer::destroy() {
     for (int i = 0; i < m_inputChannelCount; ++i) {
         m_inputChannels[i].data.destroy();
         m_filters[i].convolution.destroy();
+
+        // Allocated in initialize() (new float[inputBufferSize]) and freed
+        // right here -- previously this was NOT freed, leaking ~176 KB per
+        // exhaust channel at the default buffer size on every patch reload
+        // once a plugin started retiring voices; fixed alongside the rest of
+        // Task 9's teardown work. Guarded and nulled so a second destroy()
+        // cannot double-free.
+        delete[] m_inputChannels[i].transferBuffer;
+        m_inputChannels[i].transferBuffer = nullptr;
     }
 
     delete[] m_inputChannels;
@@ -254,6 +263,52 @@ void Synthesizer::renderAudio() {
     m_cv0.notify_one();
 }
 
+int Synthesizer::renderAudioSync(int maxSamples, float *out) {
+    if (m_inputChannelCount == 0 || m_inputChannels == nullptr) return 0;
+
+    // One render per input block. RingBuffer::read() does not advance m_start --
+    // only endInputBlock() does, via removeBeginning() -- so a second call
+    // before the next endInputBlock() would re-read the identical window and
+    // push it through the stateful filter chain twice. The threaded
+    // renderAudio() is protected from this by its !m_processed predicate;
+    // this path needs an explicit guard. SynthTap::render()'s retry loop is
+    // exactly the caller that would otherwise do it.
+    if (m_inputSamplesRead != 0) return 0;
+
+    // transferBuffer holds m_inputBufferSize floats; never read past it.
+    const int capacity = std::min(maxSamples, m_inputBufferSize);
+    const int available = (int)m_inputChannels[0].data.size();
+    const int n = std::min(capacity, available);
+    if (n <= 0) return 0;
+
+    for (int i = 0; i < m_inputChannelCount; ++i) {
+        m_inputChannels[i].data.read(n, m_inputChannels[i].transferBuffer);
+    }
+
+    // Same handshake the threaded path uses: mark the samples consumed and let
+    // the next endInputBlock() (via Simulator::endFrame()) remove them. Doing
+    // the removal here instead would double-consume.
+    m_inputSamplesRead = n;
+    m_processed = true;
+
+    for (int i = 0; i < m_inputChannelCount; ++i) {
+        m_filters[i].airNoiseLowPass.setCutoffFrequency(
+            static_cast<float>(m_audioParameters.airNoiseFrequencyCutoff),
+            m_audioSampleRate);
+        m_filters[i].jitterFilter.setJitterScale(
+            m_audioParameters.inputSampleNoise);
+    }
+
+    // Deliberately bypasses m_audioBuffer: the threaded path caps it at 2000
+    // samples, which would silently truncate larger host blocks.
+    const float normalize = 1.0f / Int16Scale;
+    for (int i = 0; i < n; ++i) {
+        out[i] = renderAudioFloat(i) * normalize;
+    }
+
+    return n;
+}
+
 double Synthesizer::getLatency() const {
     return (double)m_latency / m_audioSampleRate;
 }
@@ -277,7 +332,7 @@ void Synthesizer::setInputSampleRate(double sampleRate) {
     }
 }
 
-int16_t Synthesizer::renderAudio(int inputSample) {
+float Synthesizer::renderAudioFloat(int inputSample) {
     const float airNoise = m_audioParameters.airNoise;
     const float dF_F_mix = m_audioParameters.dF_F_mix;
     const float convAmount = m_audioParameters.convolution;
@@ -317,7 +372,12 @@ int16_t Synthesizer::renderAudio(int inputSample) {
     signal = m_antialiasing.fast_f(signal);
 
     m_levelingFilter.p_target = m_audioParameters.levelerTarget;
-    const float v_leveled = m_levelingFilter.f(signal) * m_audioParameters.volume;
+    return m_levelingFilter.f(signal) * m_audioParameters.volume;
+}
+
+int16_t Synthesizer::renderAudio(int inputSample) {
+    const float v_leveled = renderAudioFloat(inputSample);
+
     int r_int = std::lround(v_leveled);
     if (r_int > INT16_MAX) {
         r_int = INT16_MAX;

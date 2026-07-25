@@ -6,6 +6,8 @@
 #include "engine_sim.h"
 #include "piranha.h"
 
+#include <mutex>
+#include <string>
 #include <vector>
 
 namespace es_script {
@@ -36,6 +38,26 @@ namespace es_script {
         Output execute();
         void destroy();
 
+        // Directory that search paths for `import` are resolved against. A
+        // plugin's CWD is the host's, so the default CWD-relative paths cannot
+        // work there. Call before initialize(); an empty value keeps the
+        // legacy CWD-relative behaviour the CLI and the desktop app rely on.
+        void setAssetRoot(const std::string &absolutePath) { m_assetRoot = absolutePath; }
+
+        // Where compile() writes diagnostics. Defaults to "error_log.log" in
+        // the CWD, which is fine for the CLI and unacceptable for a plugin.
+        void setErrorLogPath(const std::string &path) { m_errorLogPath = path; }
+
+        // Output is a process-wide singleton that destroy() does NOT clear.
+        // Reset it between compiles, or a failed compile hands back the
+        // previous run's engine pointer as though it had succeeded.
+        static void resetOutput();
+
+        // Compilation touches that singleton and piranha's global allocator, so
+        // it is not reentrant. Every caller must hold this across the whole
+        // initialize()/compile()/execute()/destroy() sequence.
+        static std::mutex &compileMutex();
+
     private:
         void printError(const piranha::CompilationError *err, std::ofstream &file) const;
 
@@ -43,6 +65,9 @@ namespace es_script {
         LanguageRules m_rules;
         piranha::Compiler *m_compiler;
         piranha::NodeProgram m_program;
+
+        std::string m_assetRoot;
+        std::string m_errorLogPath = "error_log.log";
     };
 
 } /* namespace es_script */

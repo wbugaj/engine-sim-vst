@@ -54,6 +54,18 @@ bool readWavPcm16(const std::string &path, WavData *out) {
             sampleRate = readU32(chunk + 4);
             bitsPerSample = readU16(chunk + 14);
             haveFormat = true;
+
+            // WAVE_FORMAT_EXTENSIBLE (0xFFFE) wraps the real format code in a
+            // SubFormat GUID at fmt-chunk offset 24, whose first two bytes are
+            // the format code proper. Many tools emit this even for plain
+            // 16-bit stereo, and rejecting it meant IRs silently fell back to
+            // an identity response -- losing the exhaust character entirely.
+            if (formatTag == 0xFFFE) {
+                if (chunkSize < 40) return false;
+                const uint16_t cbSize = readU16(chunk + 16);
+                if (cbSize < 22) return false;
+                formatTag = readU16(chunk + 24);
+            }
         }
         else if (std::memcmp(bytes.data() + offset, "data", 4) == 0) {
             if (!haveFormat || formatTag != 1 /* PCM */
@@ -105,6 +117,22 @@ bool writeWavPcm16Mono(
     f.write(reinterpret_cast<const char *>(samples), dataBytes);
 
     return f.good();
+}
+
+bool extractChannel(const WavData &in, int channel, std::vector<int16_t> *out) {
+    if (channel < 0 || channel >= in.channelCount || in.channelCount <= 0) {
+        return false;
+    }
+
+    out->clear();
+    out->reserve(in.samples.size() / (size_t)in.channelCount);
+    for (size_t i = (size_t)channel; i < in.samples.size();
+         i += (size_t)in.channelCount)
+    {
+        out->push_back(in.samples[i]);
+    }
+
+    return true;
 }
 
 } /* namespace headless */

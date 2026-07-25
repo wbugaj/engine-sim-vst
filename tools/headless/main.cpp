@@ -124,8 +124,23 @@ int main(int argc, char **argv) {
                 identity, 1, (float)response->getVolume(), i);
             continue;
         }
+        std::vector<int16_t> irChannel;
+        if (!headless::extractChannel(ir, 0, &irChannel)) {
+            std::fprintf(stderr, "warning: impulse response '%s' has no usable"
+                " channel, using identity for channel %d\n",
+                response->getFilename().c_str(), i);
+            const int16_t identity[1] = { 32767 };
+            simulator->synthesizer().initializeImpulseResponse(
+                identity, 1, (float)response->getVolume(), i);
+            continue;
+        }
+        if (ir.channelCount > 1) {
+            std::fprintf(stderr, "note: impulse response '%s' has %d channels;"
+                " using channel 0\n",
+                response->getFilename().c_str(), ir.channelCount);
+        }
         simulator->synthesizer().initializeImpulseResponse(
-            ir.samples.data(), (unsigned int)ir.samples.size(),
+            irChannel.data(), (unsigned int)irChannel.size(),
             (float)response->getVolume(), i);
     }
 
@@ -196,13 +211,7 @@ int main(int argc, char **argv) {
         rendered.size(), rendered.size() / (double)AudioSampleRate, argv[3]);
 
     simulator->releaseSimulation();
-    // Deliberately not `delete simulator;` here: ~Simulator() asserts that
-    // m_system and m_dynoTorqueSamples are null, but releaseSimulation()/
-    // destroy() in src/simulator.cpp never clear either field (a pre-existing
-    // core bug -- src/ is out of scope for this task). The process exits
-    // immediately after this point, so the OS reclaims the memory; running
-    // the destructor here would only trip that assertion and abort with a
-    // non-zero exit code after the WAV has already been written correctly.
+    delete simulator;
     compiler.destroy();
 
     return 0;

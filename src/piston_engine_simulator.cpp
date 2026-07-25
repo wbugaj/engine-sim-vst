@@ -364,6 +364,12 @@ void PistonEngineSimulator::destroy() {
     m_transmission = nullptr;
     m_engine = nullptr;
     m_delayFilters = nullptr;
+
+    // Chain to the base: this override previously replaced Simulator::destroy()
+    // entirely, so Synthesizer::destroy() never ran and every simulator leaked
+    // its audio buffers, filters and impulse-response arrays -- up to 10,000
+    // floats per exhaust channel, twice over for the shift register.
+    Simulator::destroy();
 }
 
 void PistonEngineSimulator::writeToSynthesizer() {

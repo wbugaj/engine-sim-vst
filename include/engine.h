@@ -109,6 +109,17 @@ class Engine : public Part {
 
         virtual Simulator *createSimulator(Vehicle *vehicle, Transmission *transmission);
 
+        // Audio rate must be applied before loadSimulation() builds the
+        // Synthesizer, and the two-argument overload gives a caller no seam to
+        // do that -- it loads internally. A plugin needs the host's rate, so
+        // it uses this form; the two-argument version delegates here with the
+        // historical 44100 defaults so the desktop app and CLI are unaffected.
+        virtual Simulator *createSimulator(
+            Vehicle *vehicle,
+            Transmission *transmission,
+            double audioSampleRate,
+            int audioBufferSize);
+
     protected:
         std::string m_name;
 

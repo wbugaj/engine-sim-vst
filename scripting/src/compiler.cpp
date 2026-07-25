@@ -2,6 +2,16 @@
 
 es_script::Compiler::Output *es_script::Compiler::s_output = nullptr;
 
+void es_script::Compiler::resetOutput() {
+    delete s_output;
+    s_output = nullptr;
+}
+
+std::mutex &es_script::Compiler::compileMutex() {
+    static std::mutex mutex;
+    return mutex;
+}
+
 es_script::Compiler::Compiler() {
     m_compiler = nullptr;
 }
@@ -22,9 +32,19 @@ void es_script::Compiler::initialize() {
     m_compiler = new piranha::Compiler(&m_rules);
     m_compiler->setFileExtension(".mr");
 
-    m_compiler->addSearchPath("../../es/");
-    m_compiler->addSearchPath("../es/");
-    m_compiler->addSearchPath("es/");
+    if (m_assetRoot.empty()) {
+        // Legacy CWD-relative behaviour: the CLI runs from the repository root
+        // and the desktop app from its build directory.
+        m_compiler->addSearchPath("../../es/");
+        m_compiler->addSearchPath("../es/");
+        m_compiler->addSearchPath("es/");
+    }
+    else {
+        std::string root = m_assetRoot;
+        if (!root.empty() && root.back() != '/') root += '/';
+        m_compiler->addSearchPath(root);
+        m_compiler->addSearchPath(root + "es/");
+    }
 
     m_rules.initialize();
 }
@@ -32,7 +52,7 @@ void es_script::Compiler::initialize() {
 bool es_script::Compiler::compile(const piranha::IrPath &path) {
     bool successful = false;
 
-    std::ofstream file("error_log.log", std::ios::out);
+    std::ofstream file(m_errorLogPath, std::ios::out);
     piranha::IrCompilationUnit *unit = m_compiler->compile(path);
     if (unit == nullptr) {
         file << "Can't find file: " << path.toString() << "\n";
