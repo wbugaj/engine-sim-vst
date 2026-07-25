@@ -38,6 +38,30 @@ TEST(WavIoTests, RejectsGarbage) {
     std::remove(path.c_str());
 }
 
+TEST(WavIoTests, RejectsTruncatedChunk) {
+    const std::string path = "wav_io_truncated_chunk_test.wav";
+    FILE *f = fopen(path.c_str(), "wb");
+
+    // Write valid RIFF/WAVE header (12 bytes)
+    fwrite("RIFF", 1, 4, f);
+    const uint8_t size_bytes[4] = { 0x20, 0x00, 0x00, 0x00 }; // size = 32
+    fwrite(size_bytes, 1, 4, f);
+    fwrite("WAVE", 1, 4, f);
+
+    // Write a chunk header claiming 1000 bytes when only ~4 bytes remain
+    fwrite("data", 1, 4, f);
+    const uint8_t chunk_size[4] = { 0xE8, 0x03, 0x00, 0x00 }; // chunkSize = 1000
+    fwrite(chunk_size, 1, 4, f);
+
+    // File now has 12 + 8 = 20 bytes, but declared chunk size is 1000
+    // This triggers the bounds check at wav_io.cpp:198
+    fclose(f);
+
+    headless::WavData data;
+    EXPECT_FALSE(headless::readWavPcm16(path, &data));
+    std::remove(path.c_str());
+}
+
 // Real impulse-response file from the repo (ctest runs in build/, so ../es/...).
 TEST(WavIoTests, ReadsRepoImpulseResponse) {
     headless::WavData data;
