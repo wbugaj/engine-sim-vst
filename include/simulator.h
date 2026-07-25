@@ -59,11 +59,17 @@ public:
 
     // Audio output rate handed to the Synthesizer. Defaults to 44100 so the
     // CLI and the desktop app are unaffected. A plugin sets this to the host's
-    // rate. MUST be set before loadSimulation(), which is what builds the
-    // Synthesizer.
+    // rate. MUST be set before loadSimulation(), which is what invokes
+    // initializeSynthesizer() on the derived PistonEngineSimulator.
     void setAudioSampleRate(double sampleRate) { m_audioSampleRate = sampleRate; }
     double getAudioSampleRate() const { return m_audioSampleRate; }
 
+    // Internal buffering capacity in samples for the synthesizer. Defaults to
+    // 44100. IMPORTANT: this is NOT the host's per-callback block size; it is
+    // the internal ring buffer capacity. renderAudio() targets ~2000 samples,
+    // so this must stay well above that floor to avoid aliasing. MUST be set
+    // before loadSimulation(), which invokes initializeSynthesizer() on the
+    // derived PistonEngineSimulator.
     void setAudioBufferSize(int samples) { m_audioBufferSize = samples; }
     int getAudioBufferSize() const { return m_audioBufferSize; }
 
@@ -92,6 +98,13 @@ public:
 
 protected:
     void initializeSynthesizer();
+
+    // Builds the Synthesizer parameters from the configured rates. Split out of
+    // initializeSynthesizer() so the rate wiring is unit-testable without a
+    // loaded engine -- otherwise nothing catches a regression to hardcoded
+    // 44100, since the default path renders identically either way.
+    Synthesizer::Parameters buildSynthesizerParameters(int inputChannelCount) const;
+
     virtual void simulateStep_();
     virtual void writeToSynthesizer() = 0;
 

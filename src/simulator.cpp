@@ -204,13 +204,18 @@ double Simulator::getAverageOutputSignal() const {
     return 0.0;
 }
 
-void Simulator::initializeSynthesizer() {
+Synthesizer::Parameters Simulator::buildSynthesizerParameters(int inputChannelCount) const {
     Synthesizer::Parameters synthParams;
     synthParams.audioBufferSize = m_audioBufferSize;
     synthParams.audioSampleRate = static_cast<float>(m_audioSampleRate);
     synthParams.inputBufferSize = m_audioBufferSize;
-    synthParams.inputChannelCount = m_engine->getExhaustSystemCount();
+    synthParams.inputChannelCount = inputChannelCount;
     synthParams.inputSampleRate = static_cast<float>(getSimulationFrequency());
+    return synthParams;
+}
+
+void Simulator::initializeSynthesizer() {
+    Synthesizer::Parameters synthParams = buildSynthesizerParameters(m_engine->getExhaustSystemCount());
     m_synthesizer.initialize(synthParams);
 }
 

@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include "../include/synthesizer.h"
+#include "../include/simulator.h"
 
 #include <cmath>
 #include <cstdlib>
@@ -134,13 +135,17 @@ TEST(SynthesizerFloatTests, Int16ScaleConstantNormalizesToUnitRange) {
     EXPECT_NEAR(30000.0f / Synthesizer::Int16Scale, 0.9155f, 1E-3);
 }
 
-#include "../include/simulator.h"
-
 namespace {
-    // Concrete test implementation for abstract Simulator
+    // Concrete test implementation for abstract Simulator that exposes
+    // buildSynthesizerParameters for unit testing the rate wiring.
     class TestSimulator : public Simulator {
     protected:
         void writeToSynthesizer() override {}
+    public:
+        // Expose the protected helper for test verification.
+        Synthesizer::Parameters testBuildSynthesizerParameters(int inputChannelCount) const {
+            return buildSynthesizerParameters(inputChannelCount);
+        }
     };
 }
 
@@ -157,4 +162,33 @@ TEST(SynthesizerFloatTests, SimulatorAcceptsHostSampleRate) {
 
     simulator.setAudioSampleRate(96000.0);
     EXPECT_DOUBLE_EQ(simulator.getAudioSampleRate(), 96000.0);
+}
+
+TEST(SynthesizerFloatTests, SimulatorWiresAudioSampleRateToSynthesizerParameters) {
+    // Regression test: if initializeSynthesizer() accidentally reverts to
+    // hardcoded 44100, this test fails. The default case exercises the
+    // default-44100 path; this case hits the custom-rate path.
+    TestSimulator simulator;
+    simulator.setAudioSampleRate(48000.0);
+    simulator.setAudioBufferSize(96000);
+
+    const int testChannelCount = 3;
+    const Synthesizer::Parameters params = simulator.testBuildSynthesizerParameters(testChannelCount);
+
+    // Verify the rate was not hardcoded.
+    EXPECT_FLOAT_EQ(params.audioSampleRate, 48000.0f);
+    EXPECT_EQ(params.audioBufferSize, 96000);
+    EXPECT_EQ(params.inputBufferSize, 96000);
+}
+
+TEST(SynthesizerFloatTests, SimulatorDefaults44100InSynthesizerParameters) {
+    // Verify the default 44100 path works end-to-end.
+    TestSimulator simulator;
+
+    const int testChannelCount = 2;
+    const Synthesizer::Parameters params = simulator.testBuildSynthesizerParameters(testChannelCount);
+
+    EXPECT_FLOAT_EQ(params.audioSampleRate, 44100.0f);
+    EXPECT_EQ(params.audioBufferSize, 44100);
+    EXPECT_EQ(params.inputBufferSize, 44100);
 }
