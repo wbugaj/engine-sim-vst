@@ -144,6 +144,32 @@ Append-only. Records decisions so no session re-litigates them.
 | 2026-07-25 | `BUILD_PLUGIN=ON` requires `PIRANHA_ENABLED=ON`, enforced with `FATAL_ERROR` | `.mr` compilation *is* the patch mechanism; a plugin built without it would compile and then be unable to load any engine. Failing loudly beats degrading silently. |
 | 2026-07-25 | Polyphony stays deferred | Physics is ~34% of a core *per voice* and irreducible; a second voice would not fit alongside other plugins. |
 
+## Environment
+
+The Phase 2 worktree has been removed and its branch deleted (the work is in `master` as
+squash commit `8dda815`; the unsquashed 30-commit history is restorable from PR #2's page
+on GitHub if ever needed).
+
+**JUCE is cached locally at `dependencies/juce`** — a clean git checkout pinned at tag
+`8.0.15`, ~190 MB, gitignored. Build against it with `-DJUCE_DIR` so nothing re-fetches
+it over the network:
+
+```bash
+cmake -B build-plugin -DCMAKE_BUILD_TYPE=Release -DBUILD_PLUGIN=ON \
+    -DJUCE_DIR="$(pwd)/dependencies/juce" \
+    -DBUILD_APP=OFF -DPIRANHA_ENABLED=ON -DDISCORD_ENABLED=OFF -DDTV=OFF \
+    -DBISON_EXECUTABLE="$(brew --prefix bison)/bin/bison" \
+    -DFLEX_EXECUTABLE="$(brew --prefix flex)/bin/flex"
+cmake --build build-plugin --target EngineSimVST_AU EngineSimVST_VST3 EngineSimVST_Standalone -j
+```
+
+Omit `-DJUCE_DIR` and CMake falls back to `FetchContent` at tag 8.0.15 — correct, just
+slower on a cold configure. Verified: configuring with `-DJUCE_DIR` completes clean and
+pulls nothing from the network.
+
+Submodules are initialized in the main checkout, and the piranha Boost patch applies
+automatically at configure time (Phase 2, Task 1) — no manual `git apply` step.
+
 ## Process notes for the next session
 
 The Phase 2 execution used `superpowers:brainstorming` → `writing-plans` →
