@@ -83,6 +83,9 @@ cmake --build .
 
 If these steps are successful, a Visual Studio solution will be generated in ```build```. You can open this project with Visual Studio and then run the ```engine-sim-app``` project. If you encounter an error telling you that you're missing DLLs, you will have to copy those DLLs to your EXE's directory.
 
+### Building on macOS (headless)
+The simulation core, tests, script interpreter, and a headless CLI tool build on macOS (no desktop app). See [`docs/building-macos.md`](docs/building-macos.md) for the full setup.
+
 ## Patreon Supporters
 
 This project was made possible by the generous donations of the following individuals!

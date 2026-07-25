@@ -1,5 +1,5 @@
 add_subdirectory(submodules)
 
-if (DISCORD_ENABLED)
+if (BUILD_APP AND DISCORD_ENABLED)
     add_subdirectory(discord)
 endif ()

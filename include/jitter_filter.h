@@ -1,6 +1,8 @@
 #ifndef ATG_ENGINE_SIM_JITTER_FILTER_H
 #define ATG_ENGINE_SIM_JITTER_FILTER_H
 
+#include "portability.h"
+
 #include "filter.h"
 
 #include "butterworth_low_pass_filter.h"

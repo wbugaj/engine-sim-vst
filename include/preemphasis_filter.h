@@ -1,6 +1,8 @@
 #ifndef ATG_ENGINE_SIM_PREEMPHASIS_FILTER_H
 #define ATG_ENGINE_SIM_PREEMPHASIS_FILTER_H
 
+#include "portability.h"
+
 #include "filter.h"
 
 #include "low_pass_filter.h"

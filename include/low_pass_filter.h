@@ -1,6 +1,8 @@
 #ifndef ATG_ENGINE_SIM_LOW_PASS_FILTER_H
 #define ATG_ENGINE_SIM_LOW_PASS_FILTER_H
 
+#include "portability.h"
+
 #include "filter.h"
 
 #include "constants.h"
