@@ -124,8 +124,23 @@ int main(int argc, char **argv) {
                 identity, 1, (float)response->getVolume(), i);
             continue;
         }
+        std::vector<int16_t> irChannel;
+        if (!headless::extractChannel(ir, 0, &irChannel)) {
+            std::fprintf(stderr, "warning: impulse response '%s' has no usable"
+                " channel, using identity for channel %d\n",
+                response->getFilename().c_str(), i);
+            const int16_t identity[1] = { 32767 };
+            simulator->synthesizer().initializeImpulseResponse(
+                identity, 1, (float)response->getVolume(), i);
+            continue;
+        }
+        if (ir.channelCount > 1) {
+            std::fprintf(stderr, "note: impulse response '%s' has %d channels;"
+                " using channel 0\n",
+                response->getFilename().c_str(), ir.channelCount);
+        }
         simulator->synthesizer().initializeImpulseResponse(
-            ir.samples.data(), (unsigned int)ir.samples.size(),
+            irChannel.data(), (unsigned int)irChannel.size(),
             (float)response->getVolume(), i);
     }
 
