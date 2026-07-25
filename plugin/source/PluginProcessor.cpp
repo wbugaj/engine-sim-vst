@@ -14,9 +14,30 @@ EngineSimAudioProcessor::EngineSimAudioProcessor()
     m_velocityDepth = apvts.getRawParameterValue(params::velocityDepth);
     m_bendRange     = apvts.getRawParameterValue(params::bendRange);
     m_outputGain    = apvts.getRawParameterValue(params::outputGain);
+
+    // Polls m_pendingRevLimitAdoption; see the member comment in the header
+    // for why this cannot just be done inline where the audio thread detects
+    // the voice swap. 30 ms is fast enough that the host's displayed rev
+    // limit updates well within a UI frame or two of a patch load finishing.
+    startTimer(30);
 }
 
-EngineSimAudioProcessor::~EngineSimAudioProcessor() = default;
+EngineSimAudioProcessor::~EngineSimAudioProcessor() {
+    stopTimer();
+}
+
+void EngineSimAudioProcessor::timerCallback() {
+    // exchange(), not load(): this must both read and clear atomically so a
+    // value stored between the read and the clear is never dropped, and the
+    // same adoption is never applied twice.
+    const float limit =
+        m_pendingRevLimitAdoption.exchange(-1.0f, std::memory_order_acq_rel);
+    if (limit < 0.0f) return;
+
+    if (auto *p = apvts.getParameter(params::revLimit)) {
+        p->setValueNotifyingHost(p->convertTo0to1(limit));
+    }
+}
 
 void EngineSimAudioProcessor::prepareToPlay(
     double sampleRate, int maximumExpectedSamplesPerBlock)
@@ -25,13 +46,19 @@ void EngineSimAudioProcessor::prepareToPlay(
     m_maxBlockSize = maximumExpectedSamplesPerBlock;
     m_monoScratch.assign((size_t)juce::jmax(1, maximumExpectedSamplesPerBlock), 0.0f);
 
-    // The engine was built for a specific sample rate, so a rate change means a
-    // reload. Task 14 stores the script path; until then there may be no voice.
+    // The engine was built for a specific sample rate, so a rate change means
+    // a reload rather than a reconfigure; triggered below once the new rate
+    // is recorded above.
     m_voice.reset();
     m_qualityScale.store(1.0);
     m_appliedSimFrequency = 0;
     m_highLoadStreak = 0;
     m_lowLoadStreak = 0;
+
+    // The Synthesizer is built for one audio rate, so a rate change needs a
+    // rebuild rather than a reconfigure.
+    const juce::File script = currentScript();
+    if (script.existsAsFile()) loadScript(script);
 }
 
 void EngineSimAudioProcessor::releaseResources() {
@@ -161,6 +188,17 @@ void EngineSimAudioProcessor::processBlock(
         m_highLoadStreak = 0;
         m_lowLoadStreak = 0;
 
+        // Adopt the loaded engine's own rev limit: a note above it destroys
+        // pitch via the spark-cut limiter, so the parameter should start at
+        // the engine's real value rather than the generic 7000 default.
+        // setValueNotifyingHost() is NOT called here -- it takes a
+        // CriticalSection and synchronously calls every parameter listener,
+        // including the plugin wrapper's host-forwarding, so it is not
+        // real-time-safe. This only does a lock-free atomic store; the
+        // message-thread timerCallback() does the actual notification.
+        m_pendingRevLimitAdoption.store(
+            (float)m_voice->revLimitRpm(), std::memory_order_release);
+
         if (outgoing != nullptr) {
             m_loader.retireVoice(std::move(outgoing));
         }
@@ -227,12 +265,72 @@ juce::AudioProcessorEditor *EngineSimAudioProcessor::createEditor() {
     return new juce::GenericAudioProcessorEditor(*this);
 }
 
-// Nothing to serialize yet: no parameters, no loaded .mr path. A later task
-// implements both together once there is state to save; keep them symmetric.
-void EngineSimAudioProcessor::getStateInformation(juce::MemoryBlock &) {
+void EngineSimAudioProcessor::setAssetRoot(const juce::File &root) {
+    const juce::ScopedLock lock(m_pathLock);
+    m_assetRoot = root;
 }
 
-void EngineSimAudioProcessor::setStateInformation(const void *, int) {
+juce::File EngineSimAudioProcessor::assetRoot() const {
+    const juce::ScopedLock lock(m_pathLock);
+    return m_assetRoot;
+}
+
+juce::File EngineSimAudioProcessor::currentScript() const {
+    const juce::ScopedLock lock(m_pathLock);
+    return m_scriptFile;
+}
+
+void EngineSimAudioProcessor::loadScript(const juce::File &script) {
+    juce::File root;
+    {
+        const juce::ScopedLock lock(m_pathLock);
+        m_scriptFile = script;
+        root = m_assetRoot;
+    }
+
+    if (!script.existsAsFile()) return;
+
+    // Default the asset root to the script's own directory's parent when the
+    // host has not told us otherwise. Engine scripts live in assets/ and import
+    // from es/, both under the repository root, so the script's grandparent is
+    // the usual answer for assets/engines/<set>/<engine>.mr.
+    if (root == juce::File()) {
+        root = script.getParentDirectory();
+        for (int i = 0; i < 3 && root.getChildFile("es").isDirectory() == false; ++i) {
+            root = root.getParentDirectory();
+        }
+        const juce::ScopedLock lock(m_pathLock);
+        m_assetRoot = root;
+    }
+
+    m_loader.start(script, root, m_hostSampleRate, m_maxBlockSize);
+}
+
+void EngineSimAudioProcessor::getStateInformation(juce::MemoryBlock &destData) {
+    auto state = apvts.copyState();
+
+    // The script path is state, not an automatable parameter: hosts cannot
+    // automate a file and interpolating between two engines is meaningless.
+    state.setProperty("scriptPath", currentScript().getFullPathName(), nullptr);
+    state.setProperty("assetRoot", assetRoot().getFullPathName(), nullptr);
+
+    if (auto xml = state.createXml()) copyXmlToBinary(*xml, destData);
+}
+
+void EngineSimAudioProcessor::setStateInformation(const void *data, int sizeInBytes) {
+    auto xml = getXmlFromBinary(data, sizeInBytes);
+    if (xml == nullptr) return;
+
+    auto state = juce::ValueTree::fromXml(*xml);
+    if (!state.isValid()) return;
+
+    const juce::String scriptPath = state.getProperty("scriptPath", "").toString();
+    const juce::String rootPath = state.getProperty("assetRoot", "").toString();
+
+    apvts.replaceState(state);
+
+    if (rootPath.isNotEmpty()) setAssetRoot(juce::File(rootPath));
+    if (scriptPath.isNotEmpty()) loadScript(juce::File(scriptPath));
 }
 
 juce::AudioProcessor *JUCE_CALLTYPE createPluginFilter() {

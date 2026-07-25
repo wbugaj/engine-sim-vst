@@ -1,11 +1,15 @@
 #pragma once
 
 #include <juce_audio_processors/juce_audio_processors.h>
+#include <juce_events/juce_events.h>
 
 #include "EngineLoader.h"
 #include "Parameters.h"
 
-class EngineSimAudioProcessor : public juce::AudioProcessor {
+// Privately inherits juce::Timer to poll for a rev-limit adoption the audio
+// thread has queued (see m_pendingRevLimitAdoption below) and apply it on the
+// message thread, where calling setValueNotifyingHost() is actually safe.
+class EngineSimAudioProcessor : public juce::AudioProcessor, private juce::Timer {
 public:
     EngineSimAudioProcessor();
     ~EngineSimAudioProcessor() override;
@@ -32,9 +36,9 @@ public:
     const juce::String getProgramName(int) override { return {}; }
     void changeProgramName(int, const juce::String &) override {}
 
-    // Placeholders: no parameters or loaded .mr path exist yet to persist.
-    // A later task implements both together once there is state to save;
-    // keep them symmetric so save/restore never drifts out of sync.
+    // Persists both the apvts parameters and the loaded script/asset-root
+    // paths. The two are saved and restored together so they never drift out
+    // of sync (see loadScript() for why the path is state, not a parameter).
     void getStateInformation(juce::MemoryBlock &) override;
     void setStateInformation(const void *, int) override;
 
@@ -43,7 +47,22 @@ public:
     // Read-only view of the safety valve, for Phase 3's UI.
     double currentQualityScale() const { return m_qualityScale.load(); }
 
+    // Compiles and swaps in a new patch. Returns immediately; the load happens
+    // on a background thread and the current voice keeps playing until it is
+    // ready. Safe to call from the message thread or a UI callback.
+    void loadScript(const juce::File &script);
+
+    juce::File currentScript() const;
+    juce::File assetRoot() const;
+    void setAssetRoot(const juce::File &root);
+
+    // Empty when the last load succeeded or none has been attempted.
+    juce::String loadError() const { return m_loader.lastError(); }
+    bool isLoading() const { return m_loader.isLoading(); }
+
 private:
+    void timerCallback() override; // juce::Timer: applies a pending rev-limit adoption.
+
     // Smallest sub-block worth simulating. A 1-sample sub-block rounds to zero
     // physics steps, so MIDI events closer together than this are applied at
     // the next boundary instead.
@@ -72,6 +91,19 @@ private:
 
     EngineLoader m_loader;
     std::unique_ptr<EngineVoice> m_voice;
+
+    juce::CriticalSection m_pathLock;
+    juce::File m_scriptFile;
+    juce::File m_assetRoot;
+
+    // Set by processBlock() (audio thread) right after a voice swap, with the
+    // newly-loaded engine's own rev_limit. A lock-free atomic store is the
+    // only thing that thread is allowed to do here: setValueNotifyingHost()
+    // takes a CriticalSection and synchronously calls every parameter
+    // listener -- including the plugin wrapper's host-forwarding -- so it
+    // must run on the message thread instead. timerCallback() consumes this.
+    // Negative means nothing pending; valid rev limits are always positive.
+    std::atomic<float> m_pendingRevLimitAdoption { -1.0f };
 
     std::atomic<double> m_qualityScale { 1.0 };
     int m_appliedSimFrequency = 0;
